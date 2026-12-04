@@ -12,9 +12,13 @@ api.interceptors.response.use(
     const status = error.response?.status
     const message = error.response?.data?.message
     if (status === 401) {
-      localStorage.removeItem(AUTH_FLAG_KEY)
       const current = router.currentRoute.value
-      if (current.path !== '/login' && !current.meta.public) {
+      // 公开页面（分享提取码校验失败等）的 401 交由页面自行处理，不影响登录态
+      if (current.meta.public) {
+        return Promise.reject(error)
+      }
+      localStorage.removeItem(AUTH_FLAG_KEY)
+      if (current.path !== '/login') {
         router.push({ path: '/login', query: { redirect: current.fullPath } })
       }
     } else if (message) {
@@ -38,6 +42,12 @@ export function contentUrl(path) {
 
 export function downloadUrl(path) {
   return `/api/fs/download?path=${encodeURIComponent(path)}`
+}
+
+/** 打包下载：paths 可以是单个路径或路径数组 */
+export function zipUrl(paths) {
+  const joined = Array.isArray(paths) ? paths.join(',') : paths
+  return `/api/fs/zip?paths=${encodeURIComponent(joined)}`
 }
 
 export function formatBytes(bytes) {

@@ -7,8 +7,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -30,11 +32,11 @@ public class ShareService {
         this.resolver = resolver;
     }
 
-    public record CreateRequest(String path, Integer expiresInHours) {
+    public record CreateRequest(String path, Integer expiresInHours, String accessCode) {
     }
 
     public record ShareDto(Long id, String token, String virtualPath, String fileName, boolean directory,
-                           LocalDateTime createdAt, LocalDateTime expiresAt, long downloadCount) {
+                           LocalDateTime createdAt, LocalDateTime expiresAt, long downloadCount, boolean hasCode) {
     }
 
     public record PublicEntry(String name, String relativePath, boolean directory, long size,
@@ -63,6 +65,13 @@ public class ShareService {
         if (request.expiresInHours() != null && request.expiresInHours() > 0) {
             share.setExpiresAt(LocalDateTime.now().plusHours(request.expiresInHours()));
         }
+        String code = request.accessCode() == null ? "" : request.accessCode().trim();
+        if (!code.isEmpty()) {
+            if (code.length() > 20) {
+                throw ApiException.badRequest("提取码过长（最多 20 个字符）");
+            }
+            share.setAccessCode(code);
+        }
         shareRepository.save(share);
         return toDto(share);
     }
@@ -78,6 +87,19 @@ public class ShareService {
             throw new ApiException(HttpStatus.GONE, "分享已过期");
         }
         return share;
+    }
+
+    /** 校验提取码（分享无密码时直接通过） */
+    public void verifyCode(Share share, String code) {
+        String expected = share.getAccessCode();
+        if (expected == null || expected.isBlank()) {
+            return;
+        }
+        String actual = code == null ? "" : code;
+        if (!MessageDigest.isEqual(actual.getBytes(StandardCharsets.UTF_8),
+                expected.getBytes(StandardCharsets.UTF_8))) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "提取码错误");
+        }
     }
 
     /** 把分享内的相对路径解析为物理路径，并校验不越出分享目录 */
@@ -140,7 +162,7 @@ public class ShareService {
     }
 
     public record PublicShareInfo(String fileName, boolean directory, Long size, String kind, String mimeType,
-                                  LocalDateTime expiresAt) {
+                                  LocalDateTime expiresAt, boolean needsCode) {
     }
 
     public PublicShareInfo info(Share share) {
@@ -149,8 +171,9 @@ public class ShareService {
             boolean directory = Files.isDirectory(physical);
             long size = directory ? 0 : Files.size(physical);
             String kind = directory ? null : MediaTypes.kind(share.getFileName());
+            boolean needsCode = share.getAccessCode() != null && !share.getAccessCode().isBlank();
             return new PublicShareInfo(share.getFileName(), directory, size, kind,
-                    directory ? null : MediaTypes.mime(share.getFileName()), share.getExpiresAt());
+                    directory ? null : MediaTypes.mime(share.getFileName()), share.getExpiresAt(), needsCode);
         } catch (IOException e) {
             throw ApiException.notFound("分享的文件已不存在");
         }
@@ -163,7 +186,8 @@ public class ShareService {
 
     private ShareDto toDto(Share share) {
         return new ShareDto(share.getId(), share.getToken(), share.getVirtualPath(), share.getFileName(),
-                share.isDirectory(), share.getCreatedAt(), share.getExpiresAt(), share.getDownloadCount());
+                share.isDirectory(), share.getCreatedAt(), share.getExpiresAt(), share.getDownloadCount(),
+                share.getAccessCode() != null && !share.getAccessCode().isBlank());
     }
 
     private static String newToken() {

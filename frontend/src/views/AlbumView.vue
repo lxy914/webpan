@@ -21,6 +21,28 @@
           <el-radio-button value="image">图片</el-radio-button>
           <el-radio-button value="video">视频</el-radio-button>
         </el-radio-group>
+        <el-select
+          v-model="mountFilter"
+          placeholder="全部相册"
+          clearable
+          style="width: 150px"
+        >
+          <el-option
+            v-for="mount in albumMounts"
+            :key="mount.id"
+            :value="mount.id"
+            :label="mount.name"
+          />
+        </el-select>
+        <el-date-picker
+          v-model="jumpMonth"
+          type="month"
+          format="YYYY年M月"
+          value-format="YYYY-MM"
+          placeholder="跳转到月份"
+          style="width: 150px"
+          @change="jumpToMonth"
+        />
         <div style="flex: 1"></div>
         <el-button :loading="loading" @click="refresh">
           <el-icon><Refresh /></el-icon>
@@ -46,7 +68,12 @@
         <p>还没有照片，请先在「挂载管理」中添加目录并等待扫描完成</p>
       </div>
 
-      <section v-for="section in groups" :key="section.key" class="album-group">
+      <section
+        v-for="section in groups"
+        :key="section.key"
+        :id="'album-group-' + section.key"
+        class="album-group"
+      >
         <h3 class="album-group-title">
           {{ section.label }}
           <span class="count">{{ section.items.length }}</span>
@@ -94,19 +121,26 @@
       :items="items"
       :start-index="viewerIndex"
       :visible="viewerVisible"
+      locate
       @close="viewerVisible = false"
+      @locate="locateItem"
     />
   </AppLayout>
 </template>
 
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import AppLayout from '../layout/AppLayout.vue'
 import MediaViewer from '../components/MediaViewer.vue'
 import api, { formatDuration, thumbnailUrl } from '../api'
 
+const router = useRouter()
 const group = ref('day')
 const kind = ref('all')
+const mountFilter = ref(null)
+const jumpMonth = ref('')
 const items = ref([])
 const failedIds = reactive(new Set())
 const cursor = ref(null)
@@ -125,6 +159,7 @@ const scanningMounts = computed(() =>
   )
 )
 const scanningMount = computed(() => scanningMounts.value[0] || null)
+const albumMounts = computed(() => mounts.value.filter((mount) => mount.albumEnabled))
 
 const groups = computed(() => {
   const result = []
@@ -171,6 +206,7 @@ async function loadMore() {
       params: {
         limit: 200,
         kind: kind.value,
+        mountId: mountFilter.value || undefined,
         cursorT: cursor.value?.takenAt,
         cursorId: cursor.value?.id
       }
@@ -212,6 +248,29 @@ function refresh() {
 }
 
 watch(kind, refresh)
+watch(mountFilter, refresh)
+
+function jumpToMonth(value) {
+  if (!value) return
+  const target = groups.value.find((section) => {
+    if (group.value === 'year') return section.key === value.slice(0, 4)
+    if (group.value === 'month') return section.key === value
+    return section.key.startsWith(value + '-')
+  })
+  if (target) {
+    document
+      .getElementById('album-group-' + target.key)
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  } else {
+    ElMessage.info('该月份还未加载，请页面向下滑动加载更多后再试')
+  }
+}
+
+function locateItem(item) {
+  viewerVisible.value = false
+  const idx = item.path.lastIndexOf('/')
+  router.push({ path: '/files', query: { path: idx <= 0 ? '/' : item.path.substring(0, idx) } })
+}
 
 watch(scanningMounts, (list) => {
   const nowScanning = list.length > 0

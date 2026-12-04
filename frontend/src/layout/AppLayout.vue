@@ -22,6 +22,10 @@
           <el-icon><Share /></el-icon>
           <span>分享管理</span>
         </el-menu-item>
+        <el-menu-item index="/recycle">
+          <el-icon><Delete /></el-icon>
+          <span>回收站</span>
+        </el-menu-item>
       </el-menu>
       <div class="app-sidebar-footer">
         <el-button text style="color: #cfd8e3; width: 100%" @click="logout">
@@ -49,6 +53,7 @@ const activeMenu = computed(() => {
   if (path.startsWith('/album')) return '/album'
   if (path.startsWith('/mounts')) return '/mounts'
   if (path.startsWith('/shares')) return '/shares'
+  if (path.startsWith('/recycle')) return '/recycle'
   return '/files'
 })
 

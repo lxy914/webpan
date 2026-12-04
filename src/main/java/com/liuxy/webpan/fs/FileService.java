@@ -4,28 +4,40 @@ import com.liuxy.webpan.album.MediaItemRepository;
 import com.liuxy.webpan.album.MediaScanner;
 import com.liuxy.webpan.common.ApiException;
 import com.liuxy.webpan.mount.Mount;
+import com.liuxy.webpan.recycle.RecycleService;
 import com.liuxy.webpan.storage.VirtualPathResolver;
+import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.text.Collator;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.text.Collator;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.stream.Stream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 /**
- * 虚拟目录之上的文件操作：列表、上传、下载、重命名、移动、删除。
+ * 虚拟目录之上的文件操作：列表、上传、下载、重命名、移动、删除（回收站）、打包、搜索。
  * 所有操作都经过挂载点解析与越界校验。
  */
 @Service
@@ -36,29 +48,33 @@ public class FileService {
     private final VirtualPathResolver resolver;
     private final MediaItemRepository mediaItemRepository;
     private final MediaScanner mediaScanner;
+    private final RecycleService recycleService;
 
     public FileService(VirtualPathResolver resolver, MediaItemRepository mediaItemRepository,
-                       MediaScanner mediaScanner) {
+                       MediaScanner mediaScanner, RecycleService recycleService) {
         this.resolver = resolver;
         this.mediaItemRepository = mediaItemRepository;
         this.mediaScanner = mediaScanner;
+        this.recycleService = recycleService;
     }
 
     public record FileEntry(String name, String path, boolean directory, long size,
                             LocalDateTime modified, String mimeType, String kind) {
     }
 
-    public record EntryList(String path, String mountName, String mountPath, List<FileEntry> entries) {
+    public record EntryList(String path, String mountName, String mountPath, List<FileEntry> entries,
+                            int total, boolean hasMore) {
     }
 
-    public EntryList list(String virtualPath, boolean showHidden) {
+    /** 目录列表，offset/limit 分页；limit <= 0 返回全部 */
+    public EntryList list(String virtualPath, boolean showHidden, int offset, int limit) {
         String vp = VirtualPathResolver.normalize(virtualPath);
         if ("/".equals(vp)) {
             List<FileEntry> entries = resolver.mounts().stream()
                     .map(m -> new FileEntry(m.getName(), m.getVirtualPath(), true, 0,
                             m.getCreatedAt(), null, null))
                     .toList();
-            return new EntryList("/", "网盘", null, entries);
+            return new EntryList("/", "网盘", null, entries, entries.size(), false);
         }
         VirtualPathResolver.Resolved resolved = resolver.resolve(vp);
         Path dir = resolved.physical();
@@ -76,7 +92,17 @@ public class FileService {
         Collator collator = Collator.getInstance(Locale.CHINA);
         entries.sort(Comparator.comparing(FileEntry::directory, Comparator.reverseOrder())
                 .thenComparing(FileEntry::name, collator::compare));
-        return new EntryList(vp, resolved.mount().getName(), resolved.mount().getVirtualPath(), entries);
+
+        int total = entries.size();
+        if (limit > 0) {
+            int from = Math.max(0, Math.min(offset, total));
+            int to = Math.min(total, from + limit);
+            entries = new ArrayList<>(entries.subList(from, to));
+            return new EntryList(vp, resolved.mount().getName(), resolved.mount().getVirtualPath(),
+                    entries, total, to < total);
+        }
+        return new EntryList(vp, resolved.mount().getName(), resolved.mount().getVirtualPath(),
+                entries, total, false);
     }
 
     public FileEntry stat(String virtualPath) {
@@ -100,7 +126,7 @@ public class FileService {
         }
     }
 
-    /** 删除文件或目录（目录递归删除），同步清理相册索引 */
+    /** 删除移入回收站（可还原），同步清理相册索引 */
     public void delete(String virtualPath) {
         VirtualPathResolver.Resolved resolved = resolver.resolve(virtualPath);
         if ("/".equals(resolved.relPath())) {
@@ -110,24 +136,10 @@ public class FileService {
         if (!Files.exists(target)) {
             throw ApiException.notFound("文件不存在");
         }
-        try {
-            if (Files.isDirectory(target)) {
-                List<Path> paths;
-                try (Stream<Path> stream = Files.walk(target)) {
-                    paths = stream.sorted(Comparator.reverseOrder()).toList();
-                }
-                for (Path path : paths) {
-                    Files.delete(path);
-                }
-            } else {
-                Files.delete(target);
-            }
-        } catch (IOException e) {
-            throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "删除失败: " + e.getMessage());
-        }
+        recycleService.moveToRecycle(resolved.mount(), resolved.relPath(), target);
         mediaItemRepository.deleteByPathOrChildren(resolved.mount().getId(),
                 resolved.relPath(), resolved.relPath() + "/%");
-        log.info("删除: {}", virtualPath);
+        log.info("删除到回收站: {}", virtualPath);
     }
 
     public void mkdir(String parentVp, String name) {
@@ -171,7 +183,7 @@ public class FileService {
         return toEntry(parentOf(newVp), target);
     }
 
-    /** 同挂载内移动文件/目录 */
+    /** 移动文件/目录（同挂载或跨挂载） */
     public void move(String virtualPath, String targetDirVp) {
         String vp = VirtualPathResolver.normalize(virtualPath);
         VirtualPathResolver.Resolved source = resolver.resolve(vp);
@@ -248,6 +260,146 @@ public class FileService {
         return resolved;
     }
 
+    /** 文件名搜索（限制深度与条数，10 秒超时保护） */
+    public List<FileEntry> search(String keyword, Long mountId, int limit) {
+        if (keyword == null || keyword.isBlank()) {
+            return List.of();
+        }
+        String kw = keyword.trim().toLowerCase(Locale.ROOT);
+        int max = Math.max(1, Math.min(limit <= 0 ? 200 : limit, 500));
+        long deadline = System.currentTimeMillis() + 10_000;
+        List<FileEntry> result = new ArrayList<>();
+
+        List<Mount> mounts = new ArrayList<>();
+        if (mountId != null) {
+            mounts.add(resolver.mounts().stream()
+                    .filter(m -> m.getId().equals(mountId))
+                    .findFirst()
+                    .orElseThrow(() -> ApiException.notFound("挂载不存在")));
+        } else {
+            mounts.addAll(resolver.mounts());
+        }
+
+        for (Mount mount : mounts) {
+            if (result.size() >= max || System.currentTimeMillis() > deadline) {
+                break;
+            }
+            Path root = resolver.toRoot(mount);
+            if (!Files.isDirectory(root)) {
+                continue;
+            }
+            try {
+                Files.walkFileTree(root, java.util.EnumSet.noneOf(java.nio.file.FileVisitOption.class), 12,
+                        new SimpleFileVisitor<>() {
+                            @Override
+                            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                                if (!dir.equals(root) && dir.getFileName().toString().startsWith(".")) {
+                                    return FileVisitResult.SKIP_SUBTREE;
+                                }
+                                return FileVisitResult.CONTINUE;
+                            }
+
+                            @Override
+                            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                                String name = file.getFileName().toString();
+                                if (name.toLowerCase(Locale.ROOT).contains(kw)) {
+                                    String rel = "/" + root.relativize(file).toString().replace('\\', '/');
+                                    String vp = mount.getVirtualPath() + rel;
+                                    String kind = MediaTypes.kind(name);
+                                    try {
+                                        result.add(new FileEntry(name, vp, false, Files.size(file),
+                                                LocalDateTime.ofInstant(Files.getLastModifiedTime(file).toInstant(),
+                                                        ZoneId.systemDefault()),
+                                                MediaTypes.mime(name), kind));
+                                    } catch (IOException ignored) {
+                                        // 跳过不可读文件
+                                    }
+                                    if (result.size() >= max || System.currentTimeMillis() > deadline) {
+                                        return FileVisitResult.TERMINATE;
+                                    }
+                                }
+                                return FileVisitResult.CONTINUE;
+                            }
+
+                            @Override
+                            public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                                return FileVisitResult.CONTINUE;
+                            }
+                        });
+            } catch (IOException e) {
+                log.debug("搜索遍历失败: {} ({})", root, e.getMessage());
+            }
+        }
+        return result;
+    }
+
+    /** 打包下载：目录递归打包，多路径合并；自动处理重名条目 */
+    public void zip(List<String> virtualPaths, HttpServletResponse response) {
+        if (virtualPaths == null || virtualPaths.isEmpty()) {
+            throw ApiException.badRequest("未指定要打包的路径");
+        }
+        List<VirtualPathResolver.Resolved> resolvedList = new ArrayList<>();
+        for (String vp : virtualPaths) {
+            resolvedList.add(resolver.resolve(vp));
+        }
+        String zipName = resolvedList.size() == 1
+                ? resolvedList.get(0).physical().getFileName().toString() + ".zip"
+                : "webpan-export.zip";
+        ContentDisposition disposition = ContentDisposition.attachment()
+                .filename(zipName, StandardCharsets.UTF_8).build();
+        response.setContentType("application/zip");
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, disposition.toString());
+
+        Map<String, Integer> usedNames = new HashMap<>();
+        try (ZipOutputStream zos = new ZipOutputStream(response.getOutputStream(), StandardCharsets.UTF_8)) {
+            for (VirtualPathResolver.Resolved resolved : resolvedList) {
+                Path physical = resolved.physical();
+                if (!Files.exists(physical)) {
+                    continue;
+                }
+                String entryName = uniqueEntryName(usedNames, physical.getFileName().toString());
+                addToZip(zos, physical, entryName);
+            }
+            zos.finish();
+            response.flushBuffer();
+        } catch (IOException e) {
+            // 客户端中断（关闭页面/取消下载）属正常情况
+            log.debug("zip 打包中断: {}", e.getMessage());
+        }
+    }
+
+    private static String uniqueEntryName(Map<String, Integer> used, String name) {
+        int count = used.merge(name, 1, Integer::sum);
+        if (count == 1) {
+            return name;
+        }
+        int dot = name.lastIndexOf('.');
+        return dot > 0
+                ? name.substring(0, dot) + " (" + count + ")" + name.substring(dot)
+                : name + " (" + count + ")";
+    }
+
+    private void addToZip(ZipOutputStream zos, Path path, String entryName) throws IOException {
+        if (Files.isSymbolicLink(path)) {
+            return;
+        }
+        if (Files.isDirectory(path)) {
+            zos.putNextEntry(new ZipEntry(entryName + "/"));
+            zos.closeEntry();
+            List<Path> children;
+            try (Stream<Path> stream = Files.list(path)) {
+                children = stream.toList();
+            }
+            for (Path child : children) {
+                addToZip(zos, child, entryName + "/" + child.getFileName());
+            }
+        } else if (Files.isRegularFile(path)) {
+            zos.putNextEntry(new ZipEntry(entryName));
+            Files.copy(path, zos);
+            zos.closeEntry();
+        }
+    }
+
     private void syncMediaRename(VirtualPathResolver.Resolved resolved, String newName, Path target) {
         String oldRel = resolved.relPath();
         String newRel = toRel(resolved.mount(), target);
@@ -317,4 +469,3 @@ public class FileService {
         return idx <= 0 ? "/" : vp.substring(0, idx);
     }
 }
-

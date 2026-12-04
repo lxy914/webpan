@@ -29,6 +29,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -44,12 +45,15 @@ public class ThumbnailService {
     private final VirtualPathResolver resolver;
     private final WebpanProperties props;
     private final Path cacheDir;
+    /** 限制并发生成数量，避免大量照片首屏同时解码/抽帧打满 CPU */
+    private final Semaphore generatePermits;
     private volatile Boolean ffmpegAvailable;
 
     public ThumbnailService(VirtualPathResolver resolver, WebpanProperties props) throws IOException {
         this.resolver = resolver;
         this.props = props;
-        this.cacheDir = props.dataPath().resolve("thumbnails");
+        this.cacheDir = props.thumbnailsPath();
+        this.generatePermits = new Semaphore(Math.max(1, props.thumbnailConcurrency()));
         Files.createDirectories(cacheDir);
     }
 
@@ -83,8 +87,9 @@ public class ThumbnailService {
         } catch (IOException e) {
             throw ApiException.notFound("无法创建缩略图缓存");
         }
-        boolean ok = false;
+        generatePermits.acquireUninterruptibly();
         try {
+            boolean ok = false;
             if ("image".equals(kind)) {
                 ok = generateFromImage(file, tmp, w);
             }
@@ -105,6 +110,7 @@ public class ThumbnailService {
                 }
             }
         } finally {
+            generatePermits.release();
             try {
                 Files.deleteIfExists(tmp);
             } catch (IOException ignored) {

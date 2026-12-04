@@ -8,6 +8,7 @@ const routes = [
   { path: '/album', component: () => import('../views/AlbumView.vue') },
   { path: '/mounts', component: () => import('../views/MountsView.vue') },
   { path: '/shares', component: () => import('../views/SharesView.vue') },
+  { path: '/recycle', component: () => import('../views/RecycleView.vue') },
   { path: '/s/:token', component: () => import('../views/ShareAccessView.vue'), meta: { public: true } },
   { path: '/:pathMatch(.*)*', redirect: '/files' }
 ]

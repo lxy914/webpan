@@ -1,6 +1,8 @@
 package com.liuxy.webpan.album;
 
+import com.liuxy.webpan.config.WebpanProperties;
 import com.liuxy.webpan.fs.MediaTypes;
+import com.liuxy.webpan.media.ThumbnailService;
 import com.liuxy.webpan.mount.Mount;
 import com.liuxy.webpan.mount.MountRepository;
 import jakarta.annotation.PreDestroy;
@@ -27,7 +29,7 @@ import java.util.concurrent.Executors;
 
 /**
  * 相册扫描器：遍历挂载目录，提取拍摄时间等信息增量入库。
- * 单线程执行，避免多个挂载同时扫描造成磁盘抖动。
+ * 单线程扫描避免多个挂载同时扫描造成磁盘抖动；扫描完成后可选预生成缩略图。
  */
 @Service
 public class MediaScanner {
@@ -39,9 +41,18 @@ public class MediaScanner {
     private final MountRepository mountRepository;
     private final MediaItemRepository mediaItemRepository;
     private final MediaMetadataReader metadataReader;
+    private final ThumbnailService thumbnailService;
+    private final WebpanProperties props;
 
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "album-scanner");
+        t.setDaemon(true);
+        return t;
+    });
+
+    /** 预生成缩略图的独立线程池（2 并发），不阻塞扫描队列 */
+    private final ExecutorService thumbnailExecutor = Executors.newFixedThreadPool(2, r -> {
+        Thread t = new Thread(r, "album-pregenerate");
         t.setDaemon(true);
         return t;
     });
@@ -50,10 +61,13 @@ public class MediaScanner {
     private final Set<Long> running = ConcurrentHashMap.newKeySet();
 
     public MediaScanner(MountRepository mountRepository, MediaItemRepository mediaItemRepository,
-                        MediaMetadataReader metadataReader) {
+                        MediaMetadataReader metadataReader, ThumbnailService thumbnailService,
+                        WebpanProperties props) {
         this.mountRepository = mountRepository;
         this.mediaItemRepository = mediaItemRepository;
         this.metadataReader = metadataReader;
+        this.thumbnailService = thumbnailService;
+        this.props = props;
     }
 
     public record ScanStatus(Long mountId, int total, int processed, String phase,
@@ -106,7 +120,7 @@ public class MediaScanner {
             return;
         }
 
-        // 1. 收集媒体文件
+        // 1. 收集媒体文件（相册只收图片与视频）
         List<Path> files = new ArrayList<>();
         Files.walkFileTree(root, new SimpleFileVisitor<>() {
             @Override
@@ -119,8 +133,11 @@ public class MediaScanner {
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                if (attrs.isRegularFile() && MediaTypes.kind(file.getFileName().toString()) != null) {
-                    files.add(file);
+                if (attrs.isRegularFile()) {
+                    String kind = MediaTypes.kind(file.getFileName().toString());
+                    if ("image".equals(kind) || "video".equals(kind)) {
+                        files.add(file);
+                    }
                 }
                 return FileVisitResult.CONTINUE;
             }
@@ -140,12 +157,16 @@ public class MediaScanner {
         String runId = UUID.randomUUID().toString();
         int processed = 0;
         List<MediaItem> batch = new ArrayList<>(SAVE_BATCH);
+        List<MediaItem> changed = new ArrayList<>();
         for (Path file : files) {
             processed++;
             try {
-                MediaItem item = buildItem(mountId, root, file, runId);
-                if (item != null) {
-                    batch.add(item);
+                ItemResult result = buildItem(mountId, root, file, runId);
+                if (result.item() != null) {
+                    batch.add(result.item());
+                    if (result.changed()) {
+                        changed.add(result.item());
+                    }
                 }
             } catch (Exception e) {
                 log.debug("处理媒体文件失败: {} ({})", file, e.getMessage());
@@ -170,10 +191,36 @@ public class MediaScanner {
         mountRepository.save(mount);
 
         states.put(mountId, new ScanStatus(mountId, total, processed, "completed", startedAt, LocalDateTime.now()));
-        log.info("相册扫描完成: {} 共 {} 个文件, 清理 {} 条记录", mount.getName(), total, removed);
+        log.info("相册扫描完成: {} 共 {} 个文件, 新增/变更 {}, 清理 {} 条记录",
+                mount.getName(), total, changed.size(), removed);
+
+        // 5. 预生成缩略图（仅本次新增/变更的条目）
+        if (props.albumPregenerateThumbnails() && !changed.isEmpty()) {
+            pregenerateThumbnails(mount, changed);
+        }
     }
 
-    private MediaItem buildItem(long mountId, Path root, Path file, String runId) throws IOException {
+    private void pregenerateThumbnails(Mount mount, List<MediaItem> items) {
+        List<String> virtualPaths = new ArrayList<>(items.size());
+        for (MediaItem item : items) {
+            virtualPaths.add(mount.getVirtualPath() + ("/".equals(item.getRelPath()) ? "" : item.getRelPath()));
+        }
+        log.info("预生成缩略图: {} 共 {} 项", mount.getName(), virtualPaths.size());
+        for (String virtualPath : virtualPaths) {
+            thumbnailExecutor.submit(() -> {
+                try {
+                    thumbnailService.thumbnail(virtualPath, 400);
+                } catch (Exception ignored) {
+                    // 某些文件无法生成缩略图（格式不支持等），跳过
+                }
+            });
+        }
+    }
+
+    private record ItemResult(MediaItem item, boolean changed) {
+    }
+
+    private ItemResult buildItem(long mountId, Path root, Path file, String runId) throws IOException {
         String rel = "/" + root.relativize(file).toString().replace('\\', '/');
         long size = Files.size(file);
         LocalDateTime modified = LocalDateTime.ofInstant(
@@ -183,7 +230,7 @@ public class MediaScanner {
         if (item != null && item.getFileSize() == size && Objects.equals(item.getFileModified(), modified)
                 && item.getTakenAt() != null) {
             item.setScanRun(runId);
-            return item;
+            return new ItemResult(item, false);
         }
         boolean creating = item == null;
         if (creating) {
@@ -205,7 +252,7 @@ public class MediaScanner {
         item.setHeight(meta.height());
         item.setDurationMs(meta.durationMs());
         item.setScanRun(runId);
-        return item;
+        return new ItemResult(item, true);
     }
 
     private static boolean isSkippedDir(String name) {
@@ -224,5 +271,6 @@ public class MediaScanner {
     @PreDestroy
     public void shutdown() {
         executor.shutdownNow();
+        thumbnailExecutor.shutdownNow();
     }
 }

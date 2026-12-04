@@ -43,6 +43,10 @@ public class Share {
     @Column(name = "expires_at")
     private LocalDateTime expiresAt;
 
+    /** 访问提取码，null 表示无密码 */
+    @Column(name = "access_code", length = 64)
+    private String accessCode;
+
     @Column(name = "download_count", nullable = false)
     private long downloadCount;
 }

@@ -1,0 +1,52 @@
+package com.liuxy.webpan.auth;
+
+import com.liuxy.webpan.config.WebpanProperties;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class LoginAttemptGuardTest {
+
+    /** authMaxFailures = 3, authLockMinutes = 5 */
+    private static WebpanProperties props() {
+        return new WebpanProperties("./data", "admin", "ffmpeg", true, true, 600_000L, true,
+                30, 4, 4_194_304L, 3, 5);
+    }
+
+    @Test
+    void locksAfterMaxFailures() {
+        LoginAttemptGuard guard = new LoginAttemptGuard(props());
+        guard.recordFailure("1.2.3.4");
+        guard.recordFailure("1.2.3.4");
+        assertFalse(guard.isLocked("1.2.3.4"));
+        guard.recordFailure("1.2.3.4");
+        assertTrue(guard.isLocked("1.2.3.4"));
+        assertTrue(guard.remainingSeconds("1.2.3.4") > 0);
+    }
+
+    @Test
+    void successResetsCounter() {
+        LoginAttemptGuard guard = new LoginAttemptGuard(props());
+        guard.recordFailure("ip");
+        guard.recordFailure("ip");
+        guard.recordSuccess("ip");
+        guard.recordFailure("ip");
+        guard.recordFailure("ip");
+        assertFalse(guard.isLocked("ip"));
+        guard.recordFailure("ip");
+        assertTrue(guard.isLocked("ip"));
+    }
+
+    @Test
+    void differentKeysAreIndependent() {
+        LoginAttemptGuard guard = new LoginAttemptGuard(props());
+        guard.recordFailure("a");
+        guard.recordFailure("a");
+        guard.recordFailure("a");
+        assertTrue(guard.isLocked("a"));
+        assertFalse(guard.isLocked("b"));
+        assertEquals(0, guard.remainingSeconds("b"));
+    }
+}

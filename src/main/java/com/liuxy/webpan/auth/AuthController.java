@@ -22,9 +22,11 @@ public class AuthController {
     private static final int SESSION_TTL_SECONDS = 7 * 24 * 3600;
 
     private final WebpanProperties props;
+    private final LoginAttemptGuard attemptGuard;
 
-    public AuthController(WebpanProperties props) {
+    public AuthController(WebpanProperties props, LoginAttemptGuard attemptGuard) {
         this.props = props;
+        this.attemptGuard = attemptGuard;
     }
 
     public record LoginRequest(String password) {
@@ -32,17 +34,34 @@ public class AuthController {
 
     @PostMapping("/login")
     public ResponseEntity<Map<String, String>> login(@RequestBody LoginRequest request, HttpServletRequest httpRequest) {
+        String key = clientKey(httpRequest);
+        if (attemptGuard.isLocked(key)) {
+            long seconds = attemptGuard.remainingSeconds(key);
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                    .body(Map.of("message", "尝试次数过多，请 " + seconds + " 秒后再试"));
+        }
         String input = request.password() == null ? "" : request.password();
         boolean ok = MessageDigest.isEqual(
                 input.getBytes(StandardCharsets.UTF_8),
                 props.authPassword().getBytes(StandardCharsets.UTF_8));
         if (!ok) {
+            attemptGuard.recordFailure(key);
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "密码错误"));
         }
+        attemptGuard.recordSuccess(key);
         HttpSession session = httpRequest.getSession(true);
         session.setAttribute(AuthInterceptor.SESSION_KEY, Boolean.TRUE);
         session.setMaxInactiveInterval(SESSION_TTL_SECONDS);
         return ResponseEntity.ok(Map.of("message", "登录成功"));
+    }
+
+    private static String clientKey(HttpServletRequest request) {
+        String forwarded = request.getHeader("X-Forwarded-For");
+        if (forwarded != null && !forwarded.isBlank()) {
+            int comma = forwarded.indexOf(',');
+            return (comma > 0 ? forwarded.substring(0, comma) : forwarded).trim();
+        }
+        return request.getRemoteAddr();
     }
 
     @PostMapping("/logout")

@@ -1,6 +1,7 @@
 package com.liuxy.webpan.share;
 
 import com.liuxy.webpan.fs.FileResponses;
+import com.liuxy.webpan.fs.FileService;
 import com.liuxy.webpan.fs.MediaTypes;
 import com.liuxy.webpan.media.ThumbnailService;
 import com.liuxy.webpan.storage.VirtualPathResolver;
@@ -24,6 +25,7 @@ import java.util.List;
 
 /**
  * 公开分享访问接口，不要求登录。
+ * 设置了提取码的分享需要在请求中携带 code 参数（缩略图/预览等 img 标签也能传参）。
  */
 @RestController
 @RequestMapping("/api/public/shares")
@@ -31,29 +33,46 @@ public class PublicShareController {
 
     private final ShareService shareService;
     private final ThumbnailService thumbnailService;
+    private final FileService fileService;
 
-    public PublicShareController(ShareService shareService, ThumbnailService thumbnailService) {
+    public PublicShareController(ShareService shareService, ThumbnailService thumbnailService,
+                                 FileService fileService) {
         this.shareService = shareService;
         this.thumbnailService = thumbnailService;
+        this.fileService = fileService;
     }
 
+    /**
+     * 分享信息。不带 code 时正常返回（needsCode 告知前端需要提取码）；
+     * 带 code 时额外校验，错误返回 401，供前端验证提取码是否正确。
+     */
     @GetMapping("/{token}")
-    public ShareService.PublicShareInfo info(@PathVariable String token) {
-        return shareService.info(shareService.requireValid(token));
+    public ShareService.PublicShareInfo info(@PathVariable String token,
+                                             @RequestParam(required = false) String code) {
+        Share share = shareService.requireValid(token);
+        if (code != null && !code.isEmpty()) {
+            shareService.verifyCode(share, code);
+        }
+        return shareService.info(share);
     }
 
     @GetMapping("/{token}/list")
     public List<ShareService.PublicEntry> list(@PathVariable String token,
-                                               @RequestParam(required = false) String path) {
-        return shareService.listDirectory(shareService.requireValid(token), path);
+                                               @RequestParam(required = false) String path,
+                                               @RequestParam(required = false) String code) {
+        Share share = shareService.requireValid(token);
+        shareService.verifyCode(share, code);
+        return shareService.listDirectory(share, path);
     }
 
     @GetMapping("/{token}/content")
     public void content(@PathVariable String token,
                         @RequestParam(required = false) String path,
+                        @RequestParam(required = false) String code,
                         @RequestHeader(value = HttpHeaders.RANGE, required = false) String range,
                         HttpServletResponse response) {
         Share share = shareService.requireValid(token);
+        shareService.verifyCode(share, code);
         VirtualPathResolver.Resolved resolved = shareService.resolveShareTarget(share, path);
         String mime = MediaTypes.mime(resolved.physical().getFileName().toString());
         FileResponses.write(resolved.physical(), mime, true, range, response);
@@ -62,22 +81,37 @@ public class PublicShareController {
     @GetMapping("/{token}/download")
     public void download(@PathVariable String token,
                          @RequestParam(required = false) String path,
+                         @RequestParam(required = false) String code,
                          HttpServletResponse response) {
         Share share = shareService.requireValid(token);
+        shareService.verifyCode(share, code);
         VirtualPathResolver.Resolved resolved = shareService.resolveShareTarget(share, path);
         shareService.increaseDownloadCount(share);
         String mime = MediaTypes.mime(resolved.physical().getFileName().toString());
         FileResponses.write(resolved.physical(), mime, false, null, response);
     }
 
+    @GetMapping("/{token}/zip")
+    public void zip(@PathVariable String token,
+                    @RequestParam(required = false) String path,
+                    @RequestParam(required = false) String code,
+                    HttpServletResponse response) {
+        Share share = shareService.requireValid(token);
+        shareService.verifyCode(share, code);
+        VirtualPathResolver.Resolved resolved = shareService.resolveShareTarget(share, path);
+        String vp = resolved.mount().getVirtualPath() + ("/".equals(resolved.relPath()) ? "" : resolved.relPath());
+        fileService.zip(List.of(vp), response);
+    }
+
     @GetMapping("/{token}/thumbnail")
     public ResponseEntity<Resource> thumbnail(@PathVariable String token,
                                               @RequestParam(required = false) String path,
+                                              @RequestParam(required = false) String code,
                                               @RequestParam(defaultValue = "400") int w) {
         Share share = shareService.requireValid(token);
+        shareService.verifyCode(share, code);
         VirtualPathResolver.Resolved resolved = shareService.resolveShareTarget(share, path);
-        Path file = thumbnailService.thumbnail(
-                toVirtualPath(share, resolved), w);
+        Path file = thumbnailService.thumbnail(toVirtualPath(share, resolved), w);
         return ResponseEntity.ok()
                 .contentType(MediaType.IMAGE_JPEG)
                 .cacheControl(CacheControl.maxAge(Duration.ofDays(7)).cachePrivate())
@@ -90,7 +124,6 @@ public class PublicShareController {
         }
         String rel = resolved.relPath();
         String mountBase = resolved.mount().getVirtualPath();
-        // resolved.relPath 是相对挂载根的路径，拼出完整虚拟路径
         return mountBase + ("/".equals(rel) ? "" : rel);
     }
 }

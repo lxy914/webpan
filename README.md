@@ -1,0 +1,162 @@
+# WebPan 个人 NAS 网盘
+
+一个面向个人 / 家庭场景的自托管网盘：把服务器任意本地目录挂载成虚拟目录，并提供文件管理、相册时间线和分享能力。
+
+## 功能特性
+
+### 文件管理
+- **本地目录挂载**：任意物理路径映射为虚拟目录（最长前缀匹配、禁止挂载嵌套、`toRealPath` 防符号链接逃逸）
+- **分块上传 + 断点续传**：默认 4MB 分块，同目录同名同文件 24 小时内可续传；浏览器端显示逐文件进度
+- **目录分页**：目录列表支持 `offset/limit` 分页与"加载更多"
+- **移动 / 批量操作**：单文件或批量移动（目录选择器）、批量删除、批量打包下载
+- **全盘搜索**：按文件名搜索（限深度与超时保护）
+- **在线预览**：图片、视频、音频、PDF（内嵌）、文本/代码；图片自动生成缩略图（含 WebP）
+- **打包下载**：多选或整目录 zip 打包（UTF-8 文件名）
+- **回收站**：删除默认软删除，保留 30 天后自动清理，可随时还原或彻底删除
+
+### 相册
+- 自动扫描挂载目录中的图片与视频，按拍摄时间（EXIF > 视频元数据 > 文件修改时间）生成时间线
+- 按日 / 月 / 年分组，支持挂载筛选、跳到指定月份
+- 增量扫描：定时任务每 10 分钟比对文件大小与修改时间，外部拷贝进目录的文件自动进相册
+- 缩略图按需生成 + 扫描后预生成，生成过程有并发限流
+- 查看器支持视频/音频倍速、播放进度记忆（本地保存）、文件详情、"打开所在目录"
+
+### 分享
+- 单文件或目录整包分享，可设置有效期
+- 可选 **提取码** 访问
+- 分享页支持目录浏览、按目录 zip 打包、媒体在线预览
+- 分享管理页提供二维码，便于手机扫码访问
+
+### 安全与运维
+- 单用户密码登录（Session），常量时间比较
+- 登录失败限流：同一 IP 连续失败 5 次后锁定 5 分钟
+- 回收站 / 上传会话定时清理
+- OpenAPI 文档：`/swagger-ui.html`
+
+## 技术栈
+
+| 层 | 技术 |
+|---|---|
+| 后端 | Java 21 · Spring Boot 4.2（Spring Framework 7 / Hibernate 7） |
+| 数据库 | SQLite（Hikari pool=1，`ddl-auto=update`） |
+| 前端 | Vue 3 · Element Plus · Vite 6 · vue-router · axios · qrcode |
+| 媒体 | metadata-extractor（EXIF）· TwelveMonkeys imageio-webp · ffmpeg（可选） |
+
+## 快速开始
+
+### 前置要求
+
+- JDK 21+
+- Node.js 20+（构建前端）
+- ffmpeg（可选，用于视频封面 / HEIC 缩略图）
+
+### 本地运行
+
+```bash
+# 1. 构建前端（产物输出到 src/main/resources/static）
+cd frontend
+npm install
+npm run build
+cd ..
+
+# 2. 启动后端
+mvn spring-boot:run
+# 或
+mvn -DskipTests package
+java -jar target/webpan-0.0.1-SNAPSHOT.jar
+```
+
+访问 `http://localhost:8080`，默认密码 `admin`（请务必修改）。
+
+首次启动后：
+
+1. 打开「挂载管理」添加服务器上的目录（物理路径 + 虚拟路径 + 是否启用相册）
+2. 在「全部文件」中上传 / 浏览文件
+3. 相册扫描完成后进入「相册」查看时间线
+
+### 前端开发模式
+
+```bash
+cd frontend
+npm run dev   # http://localhost:5173，/api 代理到 8080
+```
+
+### Docker
+
+```bash
+# 1. 按需修改 docker-compose.yml 中的密码与目录映射
+# 2. 构建并启动
+docker compose up -d --build
+```
+
+> 容器内看到的物理路径是**映射后的路径**。例如宿主机 `D:/media` 映射到容器 `/mnt/media`，
+> 在「挂载管理」中填写的物理路径应为 `/mnt/media`。
+
+也可单独使用 Dockerfile 多阶段构建（Node 构建前端 → Maven 构建后端 → JRE 运行）。
+
+## 配置项（application.properties / 环境变量）
+
+| 配置 | 默认值 | 说明 |
+|---|---|---|
+| `webpan.data-dir` | `./data` | 数据目录：SQLite、缩略图、回收站、上传临时文件 |
+| `webpan.auth.password` | `admin` | 登录密码（**部署前必须修改**） |
+| `webpan.auth.max-failures` | `5` | 连续登录失败多少次后锁定 |
+| `webpan.auth.lock-minutes` | `5` | 锁定时长（分钟） |
+| `webpan.ffmpeg-path` | `ffmpeg` | ffmpeg 可执行文件路径，留空禁用 |
+| `webpan.album-auto-scan` | `true` | 启动时扫描未扫描过的挂载 |
+| `webpan.album-periodic-scan` | `true` | 定时增量扫描 |
+| `webpan.album-scan-interval-ms` | `600000` | 定时扫描间隔（毫秒，最小 60000） |
+| `webpan.album-pregenerate-thumbnails` | `true` | 扫描后预生成缩略图 |
+| `webpan.thumbnail-concurrency` | `4` | 缩略图并发生成上限 |
+| `webpan.recycle-retention-days` | `30` | 回收站保留天数 |
+| `webpan.upload-chunk-size` | `4194304` | 分块上传块大小（字节，最小 1MB） |
+
+Spring Boot 支持通过环境变量覆盖，例如 `WEBPAN_AUTH_PASSWORD`、`WEBPAN_DATA_DIR`。
+
+## 目录结构
+
+```
+webpan/
+├── frontend/                     # Vue 3 + Element Plus 前端
+│   └── src/
+│       ├── api/                  # axios 封装与 URL 工具
+│       ├── components/           # 缩略图、媒体查看器、目录选择器
+│       ├── layout/               # 侧边栏布局
+│       └── views/                # 登录、文件、相册、挂载、分享、回收站
+├── src/main/java/com/liuxy/webpan/
+│   ├── album/                    # 相册扫描、媒体索引、定时任务
+│   ├── auth/                     # 登录与失败限流
+│   ├── config/                   # WebpanProperties
+│   ├── fs/                       # 文件服务、虚拟路径、内容响应
+│   ├── media/                    # 缩略图生成
+│   ├── mount/                    # 挂载管理
+│   ├── recycle/                  # 回收站
+│   ├── share/                    # 分享（含公开访问接口）
+│   ├── storage/                  # VirtualPathResolver
+│   └── upload/                   # 分块上传会话
+├── src/main/resources/static/    # 前端构建产物
+├── Dockerfile
+├── docker-compose.yml
+└── pom.xml
+```
+
+## 构建与测试
+
+```bash
+# 后端单元测试（路径解析、登录限流、媒体类型）
+mvn test
+
+# 完整打包（前端需已构建到 src/main/resources/static）
+mvn -DskipTests package
+
+# 可选：由 Maven 调用 frontend-maven-plugin 构建前端（首次需下载 Node）
+mvn -Pfrontend clean package
+```
+
+## 说明与限制
+
+- 挂载目录之间不允许相互嵌套；挂载路径默认不可重命名 / 移动 / 删除。
+- SQLite 连接池固定为 1，适合单用户 / 家庭低并发场景。
+- Hibernate 负责建表（`ddl-auto=update`）；部分 Maven 镜像缺少 Flyway 的 SQLite 模块，故未启用 SQL 迁移。
+- 缩略图与播放进度缓存均存储在本地，删除文件后可能残留，可按需清理 `data/thumbnails`。
+- 分享提取码通过查询参数传递（便于 `<img>` / `<video>` 标签直接访问），请勿在不可信网络中明文传输。

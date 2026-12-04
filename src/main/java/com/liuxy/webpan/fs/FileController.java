@@ -21,6 +21,8 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 
 @RestController
@@ -49,8 +51,17 @@ public class FileController {
 
     @GetMapping("/list")
     public FileService.EntryList list(@RequestParam(defaultValue = "/") String path,
-                                      @RequestParam(defaultValue = "false") boolean hidden) {
-        return fileService.list(path, hidden);
+                                      @RequestParam(defaultValue = "false") boolean hidden,
+                                      @RequestParam(defaultValue = "0") int offset,
+                                      @RequestParam(defaultValue = "1000") int limit) {
+        return fileService.list(path, hidden, offset, limit);
+    }
+
+    @GetMapping("/search")
+    public List<FileService.FileEntry> search(@RequestParam String q,
+                                              @RequestParam(required = false) Long mountId,
+                                              @RequestParam(defaultValue = "200") int limit) {
+        return fileService.search(q, mountId, limit);
     }
 
     @PostMapping("/upload")
@@ -80,6 +91,16 @@ public class FileController {
     public ResponseEntity<Void> delete(@RequestParam String path) {
         fileService.delete(path);
         return ResponseEntity.noContent().build();
+    }
+
+    /** 打包下载：单个目录或逗号分隔的多路径 */
+    @GetMapping("/zip")
+    public void zip(@RequestParam String paths, HttpServletResponse response) {
+        List<String> pathList = Arrays.stream(paths.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .toList();
+        fileService.zip(pathList, response);
     }
 
     @GetMapping("/download")

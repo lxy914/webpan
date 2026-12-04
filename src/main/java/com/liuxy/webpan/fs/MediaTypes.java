@@ -12,6 +12,9 @@ public final class MediaTypes {
     public static final Set<String> VIDEO_EXTS = Set.of(
             "mp4", "m4v", "mov", "webm", "mkv", "avi", "3gp", "ts", "m2ts", "wmv", "flv");
 
+    public static final Set<String> AUDIO_EXTS = Set.of(
+            "mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma");
+
     private static final Map<String, String> MIME = Map.ofEntries(
             Map.entry("jpg", "image/jpeg"),
             Map.entry("jpeg", "image/jpeg"),
@@ -47,6 +50,9 @@ public final class MediaTypes {
             Map.entry("wav", "audio/wav"),
             Map.entry("aac", "audio/aac"),
             Map.entry("m4a", "audio/mp4"),
+            Map.entry("ogg", "audio/ogg"),
+            Map.entry("opus", "audio/ogg"),
+            Map.entry("wma", "audio/x-ms-wma"),
             Map.entry("doc", "application/msword"),
             Map.entry("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
             Map.entry("xls", "application/vnd.ms-excel"),
@@ -62,7 +68,7 @@ public final class MediaTypes {
         return i < 0 || i == name.length() - 1 ? "" : name.substring(i + 1).toLowerCase(Locale.ROOT);
     }
 
-    /** 返回 image / video / null */
+    /** 返回 image / video / audio / null */
     public static String kind(String name) {
         String ext = extension(name);
         if (IMAGE_EXTS.contains(ext)) {
@@ -70,6 +76,9 @@ public final class MediaTypes {
         }
         if (VIDEO_EXTS.contains(ext)) {
             return "video";
+        }
+        if (AUDIO_EXTS.contains(ext)) {
+            return "audio";
         }
         return null;
     }
