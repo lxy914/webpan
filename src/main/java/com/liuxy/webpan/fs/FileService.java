@@ -12,6 +12,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
@@ -331,6 +333,54 @@ public class FileService {
             }
         }
         return result;
+    }
+
+    /** 查找视频同目录下的同名 .vtt/.srt 字幕并返回 WebVTT（srt 自动转格式） */
+    public ResponseEntity<byte[]> subtitle(String virtualPath) {
+        VirtualPathResolver.Resolved resolved = resolver.resolve(virtualPath);
+        Path file = resolved.physical();
+        if (!Files.isRegularFile(file)) {
+            throw ApiException.notFound("文件不存在");
+        }
+        String name = file.getFileName().toString();
+        int dot = name.lastIndexOf('.');
+        String stem = (dot > 0 ? name.substring(0, dot) : name).toLowerCase(Locale.ROOT);
+        Path dir = file.getParent();
+        Path found = null;
+        boolean srt = false;
+        try (Stream<Path> stream = Files.list(dir)) {
+            for (Path candidate : stream.toList()) {
+                String candidateName = candidate.getFileName().toString().toLowerCase(Locale.ROOT);
+                if (candidateName.equals(stem + ".vtt")) {
+                    found = candidate;
+                    srt = false;
+                    break;
+                }
+                if (candidateName.equals(stem + ".srt")) {
+                    found = candidate;
+                    srt = true;
+                }
+            }
+        } catch (IOException e) {
+            throw ApiException.notFound("字幕目录不可读");
+        }
+        if (found == null) {
+            throw ApiException.notFound("未找到字幕");
+        }
+        try {
+            String content = Files.readString(found, StandardCharsets.UTF_8).replace("\uFEFF", "");
+            if (srt) {
+                // SRT → WebVTT：时间戳逗号换点号，补文件头
+                content = "WEBVTT\n\n" + content.replaceAll("(\\d{2}:\\d{2}:\\d{2}),(\\d{3})", "$1.$2");
+            } else if (!content.startsWith("WEBVTT")) {
+                content = "WEBVTT\n\n" + content;
+            }
+            return ResponseEntity.ok()
+                    .contentType(MediaType.parseMediaType("text/vtt;charset=UTF-8"))
+                    .body(content.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            throw ApiException.notFound("字幕文件不可读");
+        }
     }
 
     /** 打包下载：目录递归打包，多路径合并；自动处理重名条目 */
