@@ -69,6 +69,8 @@ mvn spring-boot:run
 
 访问 `http://localhost:8080`，默认密码 `admin`（请务必修改）。
 
+数据（SQLite 数据库、缩略图、回收站、上传临时文件）默认保存在用户主目录下的 `.webpan` 文件夹，例如 `C:\Users\liuxi\.webpan`；可通过 `--webpan.data-dir` 覆盖。
+
 首次启动后：
 
 1. 打开「挂载管理」添加服务器上的目录（物理路径 + 虚拟路径 + 是否启用相册）
@@ -98,7 +100,7 @@ Windows 下可用 `Start-Process -WindowStyle Hidden` 启动，或使用 WinSW /
 
 | 配置 | 默认值 | 说明 |
 |---|---|---|
-| `webpan.data-dir` | `./data` | 数据目录：SQLite、缩略图、回收站、上传临时文件 |
+| `webpan.data-dir` | `~/.webpan` | 数据目录（Windows 为 `C:\Users\<用户名>\.webpan`）：SQLite、缩略图、回收站、上传临时文件 |
 | `webpan.auth.password` | `admin` | 登录密码（**部署前必须修改**） |
 | `webpan.auth.max-failures` | `5` | 连续登录失败多少次后锁定 |
 | `webpan.auth.lock-minutes` | `5` | 锁定时长（分钟） |
@@ -190,5 +192,5 @@ mvn -Pfrontend clean package
 - 挂载目录之间不允许相互嵌套；挂载路径默认不可重命名 / 移动 / 删除。
 - SQLite 连接池固定为 1，适合单用户 / 家庭低并发场景。
 - Hibernate 负责建表（`ddl-auto=update`）；部分 Maven 镜像缺少 Flyway 的 SQLite 模块，故未启用 SQL 迁移。
-- 缩略图与播放进度缓存均存储在本地，删除文件后可能残留，可按需清理 `data/thumbnails`。
+- 缩略图与播放进度缓存均存储在本地，删除文件后可能残留，可按需清理 `~/.webpan/thumbnails`。
 - 分享提取码通过查询参数传递（便于 `<img>` / `<video>` 标签直接访问），请勿在不可信网络中明文传输。

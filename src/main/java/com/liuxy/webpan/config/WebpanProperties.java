@@ -7,7 +7,8 @@ import java.nio.file.Path;
 
 @ConfigurationProperties(prefix = "webpan")
 public record WebpanProperties(
-        @DefaultValue("./data") String dataDir,
+        /* 默认 ~/.webpan，见紧凑构造器兜底 */
+        @DefaultValue("") String dataDir,
         @DefaultValue("admin") String authPassword,
         @DefaultValue("ffmpeg") String ffmpegPath,
         /* 启动时自动扫描从未扫描过的挂载 */
@@ -32,7 +33,7 @@ public record WebpanProperties(
 
     public WebpanProperties {
         if (dataDir == null || dataDir.isBlank()) {
-            dataDir = "./data";
+            dataDir = Path.of(System.getProperty("user.home"), ".webpan").toString();
         }
         if (authPassword == null || authPassword.isBlank()) {
             authPassword = "admin";
