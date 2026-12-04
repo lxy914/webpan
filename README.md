@@ -59,11 +59,12 @@ npm install
 npm run build
 cd ..
 
-# 2. 启动后端
-mvn spring-boot:run
-# 或
+# 2. 构建并启动后端
 mvn -DskipTests package
 java -jar target/webpan-0.0.1-SNAPSHOT.jar
+
+# 开发时也可以直接运行
+mvn spring-boot:run
 ```
 
 访问 `http://localhost:8080`，默认密码 `admin`（请务必修改）。
@@ -81,18 +82,17 @@ cd frontend
 npm run dev   # http://localhost:5173，/api 代理到 8080
 ```
 
-### Docker
+### 服务器常驻运行
+
+Linux 后台运行（可指定数据目录与密码）：
 
 ```bash
-# 1. 按需修改 docker-compose.yml 中的密码与目录映射
-# 2. 构建并启动
-docker compose up -d --build
+nohup java -jar webpan-0.0.1-SNAPSHOT.jar \
+  --webpan.data-dir=/srv/webpan/data \
+  --webpan.auth.password='change-me' > webpan.log 2>&1 &
 ```
 
-> 容器内看到的物理路径是**映射后的路径**。例如宿主机 `D:/media` 映射到容器 `/mnt/media`，
-> 在「挂载管理」中填写的物理路径应为 `/mnt/media`。
-
-也可单独使用 Dockerfile 多阶段构建（Node 构建前端 → Maven 构建后端 → JRE 运行）。
+Windows 下可用 `Start-Process -WindowStyle Hidden` 启动，或使用 WinSW / nssm 注册为系统服务。
 
 ## 配置项（application.properties / 环境变量）
 
@@ -135,8 +135,6 @@ webpan/
 │   ├── storage/                  # VirtualPathResolver
 │   └── upload/                   # 分块上传会话
 ├── src/main/resources/static/    # 前端构建产物
-├── Dockerfile
-├── docker-compose.yml
 └── pom.xml
 ```
 
