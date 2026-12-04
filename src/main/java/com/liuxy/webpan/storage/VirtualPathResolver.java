@@ -27,6 +27,13 @@ public class VirtualPathResolver {
         this.mountRepository = mountRepository;
     }
 
+    /**
+     * 虚拟路径的解析结果。
+     *
+     * @param mount    命中的挂载点（按最长前缀匹配），提供挂载根目录、挂载 ID 等元信息
+     * @param physical 对应的物理路径 = 挂载根目录 + 相对路径，已 normalize，且通过越界与符号链接校验
+     * @param relPath  相对于挂载根目录的路径，以 "/" 开头；命中挂载根目录本身时为 "/"
+     */
     public record Resolved(Mount mount, Path physical, String relPath) {
     }
 
