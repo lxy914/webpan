@@ -20,6 +20,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.FileTime;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -53,10 +54,15 @@ public class UploadService {
         Files.createDirectories(root);
     }
 
-    public record InitRequest(String path, String name, long size) {
+    public record InitRequest(String path, String name, long size, Long mtime, Boolean dedupe) {
     }
 
-    public record InitResponse(String uploadId, long chunkSize, int totalChunks, List<Integer> uploaded) {
+    /**
+     * 上传会话信息。duplicate=true 表示目标目录已存在同名同大小文件（仅 dedupe=true 时返回），
+     * 此时 uploadId 为 null，客户端应跳过上传；existing 为已存在文件的信息。
+     */
+    public record InitResponse(String uploadId, long chunkSize, int totalChunks, List<Integer> uploaded,
+                               boolean duplicate, FileService.FileEntry existing) {
     }
 
     public InitResponse init(InitRequest request) {
@@ -70,6 +76,20 @@ public class UploadService {
         }
         long chunkSize = props.uploadChunkSize();
         int totalChunks = (int) Math.max(1, (request.size() + chunkSize - 1) / chunkSize);
+
+        // 可选查重（移动端同步场景）：目标目录已存在同名同大小文件时直接返回，客户端跳过上传
+        if (Boolean.TRUE.equals(request.dedupe())) {
+            Path existing = dir.physical().resolve(name);
+            if (Files.isRegularFile(existing)) {
+                try {
+                    if (Files.size(existing) == request.size()) {
+                        return new InitResponse(null, chunkSize, totalChunks, List.of(), true, toEntry(dir, existing));
+                    }
+                } catch (IOException ignored) {
+                    // 读取失败时忽略查重，继续正常上传
+                }
+            }
+        }
 
         // 断点续传：查找 24 小时内同目录同名同大小的未完成会话
         UploadSession session = repository
@@ -85,12 +105,13 @@ public class UploadService {
             session.setFileSize(request.size());
             session.setChunkSize(chunkSize);
             session.setTotalChunks(totalChunks);
+            session.setMtime(request.mtime());
             session.setCreatedAt(LocalDateTime.now());
             repository.save(session);
             log.info("创建上传会话: {} -> {} ({} bytes, {} chunks)", session.getId(), name, request.size(), totalChunks);
         }
         return new InitResponse(session.getId(), session.getChunkSize(), session.getTotalChunks(),
-                uploadedIndexes(session.getId()));
+                uploadedIndexes(session.getId()), false, null);
     }
 
     public void saveChunk(String uploadId, int index, InputStream input) {
@@ -141,6 +162,14 @@ public class UploadService {
             } catch (IOException e) {
                 Files.move(merged, target, StandardCopyOption.REPLACE_EXISTING);
             }
+            // 恢复客户端原始修改时间（无 EXIF 的照片/截图以文件 mtime 作为拍摄时间）
+            if (session.getMtime() != null && session.getMtime() > 0) {
+                try {
+                    Files.setLastModifiedTime(target, FileTime.fromMillis(session.getMtime()));
+                } catch (IOException e) {
+                    log.debug("恢复文件修改时间失败: {} ({})", target, e.getMessage());
+                }
+            }
         } catch (IOException e) {
             throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "写入目标文件失败: " + e.getMessage());
         } finally {
@@ -154,13 +183,7 @@ public class UploadService {
         log.info("分块上传完成: {} -> {}", session.getFileName(), target);
 
         try {
-            return new FileService.FileEntry(target.getFileName().toString(),
-                    VirtualPathResolver.join(VirtualPathResolver.normalize(session.getDirVirtualPath()),
-                            target.getFileName().toString()),
-                    false, Files.size(target),
-                    LocalDateTime.ofInstant(Files.getLastModifiedTime(target).toInstant(), ZoneId.systemDefault()),
-                    MediaTypes.mime(target.getFileName().toString()),
-                    MediaTypes.kind(target.getFileName().toString()));
+            return toEntry(dir, target);
         } catch (IOException e) {
             throw ApiException.notFound("文件已写入但读取状态失败");
         }
@@ -260,6 +283,19 @@ public class UploadService {
             }
         }
         throw new ApiException(HttpStatus.CONFLICT, "同名文件过多");
+    }
+
+    /** 构造文件条目（虚拟路径、大小、修改时间、MIME、类型） */
+    private static FileService.FileEntry toEntry(VirtualPathResolver.Resolved dir, Path file) throws IOException {
+        String dirVp = VirtualPathResolver.normalize(
+                dir.mount().getVirtualPath() + ("/".equals(dir.relPath()) ? "" : dir.relPath()));
+        String fileName = file.getFileName().toString();
+        return new FileService.FileEntry(fileName,
+                VirtualPathResolver.join(dirVp, fileName),
+                false, Files.size(file),
+                LocalDateTime.ofInstant(Files.getLastModifiedTime(file).toInstant(), ZoneId.systemDefault()),
+                MediaTypes.mime(fileName),
+                MediaTypes.kind(fileName));
     }
 
     private static void deleteQuietly(Path dir) {

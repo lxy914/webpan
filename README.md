@@ -140,6 +140,40 @@ webpan/
 └── pom.xml
 ```
 
+## 移动端 / API 客户端接入
+
+### 1. 换取长期令牌（Bearer）
+
+```bash
+curl -X POST http://<server>:8080/api/auth/token \
+  -H 'Content-Type: application/json' \
+  -d '{"password":"<登录密码>","deviceName":"Pixel 8"}'
+# => {"token":"...","id":1,"name":"Pixel 8","createdAt":"..."}
+```
+
+之后请求带 `Authorization: Bearer <token>`，无需 Session Cookie。
+
+- `GET /api/auth/tokens` 查看已授权设备（不含明文，可看到最后使用时间）
+- `DELETE /api/auth/tokens/{id}` 撤销令牌（设备丢失时使用）
+- 令牌只保存 SHA-256 哈希，明文仅创建时返回一次；密码错误同样计入登录失败锁定
+
+### 2. 手机相册同步（分块上传）
+
+`POST /api/upload/init` 支持两个可选参数：
+
+| 参数 | 说明 |
+|---|---|
+| `mtime` | 文件原始修改时间（epoch 毫秒）。complete 落盘后恢复，无 EXIF 的照片/截图在相册时间线中保持原始日期 |
+| `dedupe` | `true` 时若目标目录已存在同名同大小文件，返回 `{"duplicate":true,"uploadId":null,"existing":{...}}`，客户端跳过上传 |
+
+流程：`init` → 逐块 `POST /api/upload/chunk?uploadId=&index=`（`Content-Type: application/octet-stream`，每块不超过 4MB）→ `POST /api/upload/complete?uploadId=`。中断后重新 `init` 会返回已上传的 `uploaded` 分块索引，可断点续传。
+
+### 3. 浏览与播放
+
+- 目录/搜索/缩略图/原图接口与网页端一致（见 `/swagger-ui.html`）
+- `GET /api/fs/content` 支持 HTTP Range（206），可直接用于视频拖拽播放
+- 建议 App 端使用 HTTPS 域名访问（Android 9+ 默认禁止明文 HTTP）
+
 ## 构建与测试
 
 ```bash

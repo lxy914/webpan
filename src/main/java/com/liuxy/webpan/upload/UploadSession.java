@@ -44,4 +44,8 @@ public class UploadSession {
 
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
+
+    /** 客户端文件修改时间（epoch 毫秒），落盘后应用到目标文件，保证无 EXIF 照片的时间线正确 */
+    @Column(name = "mtime")
+    private Long mtime;
 }
