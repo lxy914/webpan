@@ -44,6 +44,25 @@
           @change="jumpToMonth"
         />
         <div style="flex: 1"></div>
+        <template v-if="selectMode">
+          <span class="selection-hint">已选 {{ selectedIds.size }} 项</span>
+          <el-button :disabled="items.length === 0" @click="selectAllLoaded">全选已加载</el-button>
+          <el-button
+            type="danger"
+            plain
+            :disabled="selectedIds.size === 0"
+            :loading="deleting"
+            @click="deleteSelected"
+          >
+            <el-icon><Delete /></el-icon>
+            删除
+          </el-button>
+          <el-button @click="exitSelectMode">退出选择</el-button>
+        </template>
+        <el-button v-else @click="enterSelectMode">
+          <el-icon><Select /></el-icon>
+          选择
+        </el-button>
         <el-button :loading="loading" @click="refresh">
           <el-icon><Refresh /></el-icon>
           刷新
@@ -83,6 +102,7 @@
             v-for="item in section.items"
             :key="item.id"
             class="album-cell"
+            :class="{ selected: selectedIds.has(item.id) }"
             @click="open(item)"
           >
             <img
@@ -98,6 +118,13 @@
                 <Picture v-else />
               </el-icon>
             </div>
+            <span
+              v-if="selectMode"
+              class="select-check"
+              :class="{ checked: selectedIds.has(item.id) }"
+            >
+              <el-icon v-if="selectedIds.has(item.id)"><Check /></el-icon>
+            </span>
             <span v-if="item.kind === 'video'" class="video-badge">
               <el-icon><VideoPlay /></el-icon>
               {{ formatDuration(item.durationMs) || '视频' }}
@@ -131,7 +158,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import AppLayout from '../layout/AppLayout.vue'
 import MediaViewer from '../components/MediaViewer.vue'
 import api, { formatDuration, thumbnailUrl } from '../api'
@@ -148,6 +175,9 @@ const hasMore = ref(true)
 const loading = ref(false)
 const viewerVisible = ref(false)
 const viewerIndex = ref(0)
+const selectMode = ref(false)
+const selectedIds = reactive(new Set())
+const deleting = ref(false)
 const stats = ref(null)
 const mounts = ref([])
 let pollTimer = null
@@ -240,6 +270,7 @@ async function loadMounts() {
 }
 
 function refresh() {
+  if (selectMode.value) exitSelectMode()
   items.value = []
   cursor.value = null
   hasMore.value = true
@@ -281,8 +312,77 @@ watch(scanningMounts, (list) => {
 })
 
 function open(item) {
+  if (selectMode.value) {
+    toggleSelect(item)
+    return
+  }
   viewerIndex.value = items.value.findIndex((entry) => entry.id === item.id)
   viewerVisible.value = true
+}
+
+// ---------- 选择与删除 ----------
+function enterSelectMode() {
+  selectMode.value = true
+}
+
+function exitSelectMode() {
+  selectMode.value = false
+  selectedIds.clear()
+}
+
+function toggleSelect(item) {
+  if (selectedIds.has(item.id)) {
+    selectedIds.delete(item.id)
+  } else {
+    selectedIds.add(item.id)
+  }
+}
+
+function selectAllLoaded() {
+  for (const item of items.value) {
+    selectedIds.add(item.id)
+  }
+}
+
+async function deleteSelected() {
+  const targets = items.value.filter((item) => selectedIds.has(item.id))
+  if (targets.length === 0 || deleting.value) return
+  try {
+    await ElMessageBox.confirm(
+      `确定删除选中的 ${targets.length} 项？文件会移入回收站，可在回收站还原。`,
+      '删除确认',
+      { type: 'warning', confirmButtonText: '删除', confirmButtonClass: 'el-button--danger' }
+    )
+  } catch (e) {
+    return
+  }
+  deleting.value = true
+  let ok = 0
+  for (const item of targets) {
+    try {
+      await api.delete('/fs', { params: { path: item.path } })
+      ok++
+      selectedIds.delete(item.id)
+      failedIds.delete(item.id)
+      items.value = items.value.filter((entry) => entry.id !== item.id)
+    } catch (e) {
+      // 单项失败不中断
+    }
+  }
+  deleting.value = false
+  if (ok > 0) {
+    loadStats()
+    ElMessage.success(`已删除 ${ok} 项${ok < targets.length ? `，${targets.length - ok} 项失败` : ''}`)
+  }
+  if (selectedIds.size === 0) {
+    selectMode.value = false
+  }
+}
+
+function onKeydown(event) {
+  if (event.key === 'Escape' && selectMode.value && !deleting.value) {
+    exitSelectMode()
+  }
 }
 
 function onScroll() {
@@ -297,10 +397,12 @@ onMounted(() => {
   loadMounts()
   pollTimer = setInterval(loadMounts, 3000)
   window.addEventListener('scroll', onScroll, { passive: true })
+  window.addEventListener('keydown', onKeydown)
 })
 
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
   window.removeEventListener('scroll', onScroll)
+  window.removeEventListener('keydown', onKeydown)
 })
 </script>

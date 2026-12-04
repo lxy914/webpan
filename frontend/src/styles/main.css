@@ -205,6 +205,11 @@ a {
   flex-wrap: wrap;
 }
 
+.album-toolbar .selection-hint {
+  color: #409eff;
+  font-size: 13px;
+}
+
 .album-group {
   margin-bottom: 26px;
 }
@@ -250,6 +255,34 @@ a {
 
 .album-cell:hover img {
   transform: scale(1.04);
+}
+
+.album-cell.selected {
+  outline: 2px solid #409eff;
+  outline-offset: -2px;
+}
+
+.album-cell .select-check {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  z-index: 2;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.95);
+  background: rgba(0, 0, 0, 0.28);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+.album-cell .select-check.checked {
+  background: #409eff;
+  border-color: #409eff;
 }
 
 .album-cell .cell-placeholder {
