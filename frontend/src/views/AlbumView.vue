@@ -43,6 +43,20 @@
           style="width: 150px"
           @change="jumpToMonth"
         />
+        <el-radio-group v-model="cellSize" size="small" @change="onCellSizeChange">
+          <el-radio-button value="220">大</el-radio-button>
+          <el-radio-button value="148">中</el-radio-button>
+          <el-radio-button value="100">小</el-radio-button>
+        </el-radio-group>
+        <el-tag
+          v-if="startFrom"
+          size="small"
+          closable
+          title="关闭并回到最新"
+          @close="backToLatest"
+        >
+          {{ startFrom.label }}
+        </el-tag>
         <div style="flex: 1"></div>
         <template v-if="selectMode">
           <span class="selection-hint">已选 {{ selectedIds.size }} 项</span>
@@ -87,6 +101,10 @@
         <p>还没有照片，请先在「挂载管理」中添加目录并等待扫描完成</p>
       </div>
 
+      <div v-if="loadingNewer" style="text-align: center; padding: 10px; color: #909399">
+        加载更新的照片…
+      </div>
+
       <section
         v-for="section in groups"
         :key="section.key"
@@ -97,7 +115,7 @@
           {{ section.label }}
           <span class="count">{{ section.items.length }}</span>
         </h3>
-        <div class="album-grid">
+        <div class="album-grid" :style="{ '--album-cell-size': cellSize + 'px' }">
           <div
             v-for="item in section.items"
             :key="item.id"
@@ -151,12 +169,13 @@
       locate
       @close="viewerVisible = false"
       @locate="locateItem"
+      @change="rememberPos"
     />
   </AppLayout>
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import AppLayout from '../layout/AppLayout.vue'
@@ -178,6 +197,10 @@ const viewerIndex = ref(0)
 const selectMode = ref(false)
 const selectedIds = reactive(new Set())
 const deleting = ref(false)
+const cellSize = ref(localStorage.getItem('webpan_album_cell') || '148')
+const startFrom = ref(null)
+const loadingNewer = ref(false)
+const hasNewer = ref(false)
 const stats = ref(null)
 const mounts = ref([])
 let pollTimer = null
@@ -232,15 +255,19 @@ async function loadMore() {
   if (loading.value || !hasMore.value) return
   loading.value = true
   try {
-    const res = await api.get('/album/items', {
-      params: {
-        limit: 200,
-        kind: kind.value,
-        mountId: mountFilter.value || undefined,
-        cursorT: cursor.value?.takenAt,
-        cursorId: cursor.value?.id
-      }
-    })
+    const params = {
+      limit: 200,
+      kind: kind.value,
+      mountId: mountFilter.value || undefined
+    }
+    if (cursor.value) {
+      params.cursorT = cursor.value.takenAt
+      params.cursorId = cursor.value.id
+    } else if (startFrom.value) {
+      params.from = startFrom.value.from
+      if (startFrom.value.fromId) params.fromId = startFrom.value.fromId
+    }
+    const res = await api.get('/album/items', { params })
     items.value.push(...res.data.items)
     cursor.value = res.data.nextCursor
     hasMore.value = res.data.hasMore
@@ -248,6 +275,36 @@ async function loadMore() {
     // 已提示
   } finally {
     loading.value = false
+  }
+}
+
+/** 向上加载更新的照片（光标以上的一段），并保持滚动位置不跳 */
+async function loadNewer() {
+  if (loadingNewer.value || !hasNewer.value || items.value.length === 0) return
+  loadingNewer.value = true
+  const top = items.value[0]
+  const heightBefore = document.documentElement.scrollHeight
+  try {
+    const res = await api.get('/album/items', {
+      params: {
+        limit: 200,
+        kind: kind.value,
+        mountId: mountFilter.value || undefined,
+        direction: 'newer',
+        cursorT: top.takenAt,
+        cursorId: top.id
+      }
+    })
+    if (res.data.items.length > 0) {
+      items.value = [...res.data.items, ...items.value]
+      await nextTick()
+      window.scrollBy(0, document.documentElement.scrollHeight - heightBefore)
+    }
+    if (!res.data.hasMore) hasNewer.value = false
+  } catch (e) {
+    // 已提示
+  } finally {
+    loadingNewer.value = false
   }
 }
 
@@ -274,6 +331,7 @@ function refresh() {
   items.value = []
   cursor.value = null
   hasMore.value = true
+  hasNewer.value = !!startFrom.value
   loadMore()
   loadStats()
 }
@@ -283,17 +341,42 @@ watch(mountFilter, refresh)
 
 function jumpToMonth(value) {
   if (!value) return
-  const target = groups.value.find((section) => {
-    if (group.value === 'year') return section.key === value.slice(0, 4)
-    if (group.value === 'month') return section.key === value
-    return section.key.startsWith(value + '-')
-  })
-  if (target) {
-    document
-      .getElementById('album-group-' + target.key)
-      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  } else {
-    ElMessage.info('该月份还未加载，请页面向下滑动加载更多后再试')
+  const [y, m] = value.split('-')
+  startFrom.value = { from: value, label: `${y}年${Number(m)}月` }
+  clearSavedPosition()
+  refresh()
+}
+
+function backToLatest() {
+  startFrom.value = null
+  clearSavedPosition()
+  refresh()
+}
+
+function onCellSizeChange(value) {
+  localStorage.setItem('webpan_album_cell', value)
+}
+
+// ---------- 浏览位置记忆 ----------
+const POS_KEY = 'webpan_album_pos'
+
+function rememberPos(item) {
+  if (!item || !item.takenAt) return
+  localStorage.setItem(POS_KEY, JSON.stringify({ takenAt: item.takenAt, id: item.id }))
+}
+
+function clearSavedPosition() {
+  localStorage.removeItem(POS_KEY)
+}
+
+function restorePosition() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(POS_KEY))
+    if (saved && saved.takenAt) {
+      startFrom.value = { from: saved.takenAt, fromId: saved.id, label: '上次浏览位置' }
+    }
+  } catch (e) {
+    // 本地记录损坏时忽略
   }
 }
 
@@ -318,6 +401,7 @@ function open(item) {
   }
   viewerIndex.value = items.value.findIndex((entry) => entry.id === item.id)
   viewerVisible.value = true
+  rememberPos(item)
 }
 
 // ---------- 选择与删除 ----------
@@ -387,12 +471,16 @@ function onKeydown(event) {
 
 function onScroll() {
   const el = document.documentElement
+  if (el.scrollTop < 240) {
+    loadNewer()
+  }
   if (el.scrollTop + window.innerHeight >= el.scrollHeight - 800) {
     loadMore()
   }
 }
 
 onMounted(() => {
+  restorePosition()
   refresh()
   loadMounts()
   pollTimer = setInterval(loadMounts, 3000)

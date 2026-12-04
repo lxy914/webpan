@@ -16,10 +16,12 @@
 
 ### 相册
 - 自动扫描挂载目录中的图片与视频，按拍摄时间（EXIF > 视频元数据 > 文件修改时间）生成时间线
-- 按日 / 月 / 年分组，支持挂载筛选、跳到指定月份
+- 按日 / 月 / 年分组，支持挂载筛选、跳到指定月份（服务端锚点定位，无需预先加载）、缩略图大小三档切换
+- 浏览位置记忆：重新进入相册从上次查看的位置继续，向上滚动自动加载更新的照片
+- 支持选择模式，单选 / 多选批量删除（移入回收站）
 - 增量扫描：定时任务每 10 分钟比对文件大小与修改时间，外部拷贝进目录的文件自动进相册
 - 缩略图按需生成 + 扫描后预生成，生成过程有并发限流
-- 查看器支持视频/音频倍速、播放进度记忆（本地保存）、文件详情、"打开所在目录"
+- 查看器支持视频/音频倍速、视频连播、同名 .srt/.vtt 字幕、播放进度跨设备同步、文件详情、"打开所在目录"
 
 ### 分享
 - 单文件或目录整包分享，可设置有效期
@@ -132,6 +134,7 @@ webpan/
 │   ├── fs/                       # 文件服务、虚拟路径、内容响应
 │   ├── media/                    # 缩略图生成
 │   ├── mount/                    # 挂载管理
+│   ├── playback/                 # 播放进度
 │   ├── recycle/                  # 回收站
 │   ├── share/                    # 分享（含公开访问接口）
 │   ├── storage/                  # VirtualPathResolver
@@ -172,6 +175,9 @@ curl -X POST http://<server>:8080/api/auth/token \
 
 - 目录/搜索/缩略图/原图接口与网页端一致（见 `/swagger-ui.html`）
 - `GET /api/fs/content` 支持 HTTP Range（206），可直接用于视频拖拽播放
+- `GET /api/fs/subtitle?path=` 返回视频同目录同名 `.srt/.vtt` 字幕（统一转 WebVTT）
+- `GET/POST /api/playback` 读写播放进度（`{path, positionMs, durationMs}`），可做跨设备续播
+- `GET /api/album/items` 额外支持 `from`（`YYYY-MM` 或 ISO 时间）锚点、`fromId` 与 `direction=newer` 向上游标
 - 建议 App 端使用 HTTPS 域名访问（Android 9+ 默认禁止明文 HTTP）
 
 ## 构建与测试
@@ -192,5 +198,5 @@ mvn -Pfrontend clean package
 - 挂载目录之间不允许相互嵌套；挂载路径默认不可重命名 / 移动 / 删除。
 - SQLite 连接池固定为 1，适合单用户 / 家庭低并发场景。
 - Hibernate 负责建表（`ddl-auto=update`）；部分 Maven 镜像缺少 Flyway 的 SQLite 模块，故未启用 SQL 迁移。
-- 缩略图与播放进度缓存均存储在本地，删除文件后可能残留，可按需清理 `~/.webpan/thumbnails`。
+- 缩略图缓存存储在本地，删除文件后可能残留，可按需清理 `~/.webpan/thumbnails`。
 - 分享提取码通过查询参数传递（便于 `<img>` / `<video>` 标签直接访问），请勿在不可信网络中明文传输。

@@ -3,6 +3,13 @@
     <div class="viewer-topbar">
       <span class="viewer-title">{{ current.name }}</span>
       <div class="viewer-actions">
+        <el-switch
+          v-if="current.kind === 'video' && !publicToken"
+          v-model="autoplayNext"
+          size="small"
+          active-text="连播"
+          @change="onAutoNextChange"
+        />
         <el-select
           v-if="current.kind === 'video' || current.kind === 'audio'"
           :model-value="rate"
@@ -53,7 +60,18 @@
         autoplay
         @loadedmetadata="onLoadedMeta"
         @timeupdate="onTimeUpdate"
-      ></video>
+        @pause="saveProgress(true)"
+        @ended="onEnded"
+      >
+        <track
+          v-if="current.path && !publicToken"
+          kind="subtitles"
+          label="字幕"
+          srclang="zh"
+          :src="subtitleUrl(current)"
+          default
+        />
+      </video>
       <div v-else-if="current.kind === 'audio'" class="viewer-audio">
         <el-icon :size="58" class="audio-icon"><Headset /></el-icon>
         <p class="audio-name">{{ current.name }}</p>
@@ -115,7 +133,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { contentUrl, downloadUrl, formatBytes, formatDateTime, formatDuration } from '../api'
+import api, { contentUrl, downloadUrl, formatBytes, formatDateTime, formatDuration } from '../api'
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
@@ -128,11 +146,16 @@ const props = defineProps({
   locate: { type: Boolean, default: false }
 })
 
-const emit = defineEmits(['close', 'locate'])
+const emit = defineEmits(['close', 'locate', 'change'])
 const index = ref(0)
 const detailVisible = ref(false)
 const mediaEl = ref(null)
 const rate = ref(Number(localStorage.getItem('webpan_rate')) || 1)
+const autoplayNext = ref(localStorage.getItem('webpan_autonext') !== '0')
+
+watch(index, () => {
+  if (props.visible) emit('change', current.value)
+})
 
 watch(
   () => props.visible,
@@ -178,23 +201,78 @@ function onLoadedMeta() {
   const el = mediaEl.value
   if (!el) return
   el.playbackRate = rate.value
-  const saved = Number(localStorage.getItem(progressKey(current.value)))
-  if (saved > 1 && Number.isFinite(el.duration) && saved < el.duration - 3) {
-    el.currentTime = saved
+  const item = current.value
+  if (!item) return
+  const applyProgress = (saved) => {
+    if (saved > 1 && Number.isFinite(el.duration) && saved < el.duration - 3) {
+      el.currentTime = saved
+    }
   }
+  const local = Number(localStorage.getItem(progressKey(item)))
+  if (props.publicToken || !item.path) {
+    applyProgress(local)
+    return
+  }
+  // 服务端进度优先，间隔期内退回本地记录
+  const path = item.path
+  api
+    .get('/playback', { params: { path } })
+    .then((res) => {
+      if (current.value?.path !== path) return
+      applyProgress(Number(res.data?.positionMs) || local)
+    })
+    .catch(() => {
+      if (current.value?.path === path) applyProgress(local)
+    })
 }
 
 let lastSavedAt = 0
 
-function onTimeUpdate() {
+function saveProgress(force) {
   const el = mediaEl.value
   if (!el || !Number.isFinite(el.duration)) return
   const now = Date.now()
-  if (now - lastSavedAt < 4000) return
+  if (!force && now - lastSavedAt < 4000) return
   lastSavedAt = now
-  if (el.currentTime > 0) {
-    localStorage.setItem(progressKey(current.value), String(Math.floor(el.currentTime)))
+  const item = current.value
+  if (!item || el.currentTime <= 0) return
+  localStorage.setItem(progressKey(item), String(Math.floor(el.currentTime)))
+  if (props.publicToken || !item.path) return
+  api
+    .post('/playback', {
+      path: item.path,
+      positionMs: Math.round(el.currentTime * 1000),
+      durationMs: Math.round(el.duration * 1000)
+    })
+    .catch(() => {
+      // 进度同步失败不影响播放
+    })
+}
+
+function onTimeUpdate() {
+  saveProgress(false)
+}
+
+function onEnded() {
+  const item = current.value
+  if (item) {
+    localStorage.removeItem(progressKey(item))
+    if (!props.publicToken && item.path) {
+      // 看完后清除进度，下次从头播放
+      api.post('/playback', { path: item.path, positionMs: 0 }).catch(() => {})
+    }
   }
+  if (autoplayNext.value && index.value < props.items.length - 1) {
+    next()
+  }
+}
+
+function onAutoNextChange(value) {
+  localStorage.setItem('webpan_autonext', value ? '1' : '0')
+}
+
+function subtitleUrl(item) {
+  return `/api/fs/subtitle?path=${encodeURIComponent(item.path)}`
 }
 
 function onRateChange(value) {
@@ -232,6 +310,10 @@ onUnmounted(() => window.removeEventListener('keydown', onKey))
 </script>
 
 <style scoped>
+.viewer-topbar :deep(.el-switch__label) {
+  color: #dfe4ea;
+}
+
 .viewer-unsupported {
   color: #cfd8e3;
   text-align: center;

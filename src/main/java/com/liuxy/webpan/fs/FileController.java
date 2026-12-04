@@ -121,6 +121,11 @@ public class FileController {
         FileResponses.write(resolved.physical(), mime, true, range, response);
     }
 
+    @GetMapping("/subtitle")
+    public ResponseEntity<byte[]> subtitle(@RequestParam String path) {
+        return fileService.subtitle(path);
+    }
+
     @GetMapping("/thumbnail")
     public ResponseEntity<Resource> thumbnail(@RequestParam String path,
                                               @RequestParam(defaultValue = "400") int w) {
