@@ -568,7 +568,9 @@ public class MediaScanner {
             }
             sb.append(c);
         }
-        return sb.append("/%").toString();
+        // 根目录已经是 "/"，不能再补一层斜杠，否则 "//%" 匹配不到 "/xxx"，
+        // 会导致同步根目录时把已存在的子目录指纹当成新行插入而顶碎唯一索引
+        return sb.append(relDir.endsWith("/") ? "%" : "/%").toString();
     }
 
     static boolean isSkippedDir(String name) {

@@ -69,6 +69,8 @@ public class AlbumWatcher {
     private final Map<Long, Integer> budget = new HashMap<>();
     private final Set<Long> budgetWarned = new java.util.HashSet<>();
     private final LinkedHashSet<Watched> dirty = new LinkedHashSet<>();
+    /** 事件中出现的新技术，推迟到下一轮循环再注册，避免阻塞事件读取 */
+    private final Set<Watched> newDirs = new LinkedHashSet<>();
 
     private final AtomicBoolean stopped = new AtomicBoolean();
     private volatile WatchService service;
@@ -139,7 +141,7 @@ public class AlbumWatcher {
                     flushIfDue(false);
                     continue;
                 }
-                collect(ws, key);
+                collect(key);
                 flushIfDue(true);
             } catch (ClosedWatchServiceException e) {
                 return;
@@ -156,8 +158,7 @@ public class AlbumWatcher {
     private void drainMounts(WatchService ws) {
         Long mountId;
         boolean pruned = false;
-        while ((mountId = pendingMounts.poll()) != null) {
-            queuedMounts.remove(mountId);
+        while ((mountId = pendingMounts.poll()) != null) {            queuedMounts.remove(mountId);
             Mount mount = wanted.contains(mountId) ? mountRepository.findById(mountId).orElse(null) : null;
             if (mount == null || !mount.isAlbumEnabled()) {
                 wanted.remove(mountId);
@@ -182,6 +183,21 @@ public class AlbumWatcher {
         }
         if (pruned || dirty.isEmpty()) {
             keys.entrySet().removeIf(e -> !wanted.contains(e.getValue().mountId()));
+        }
+        // 上一轮事件里发现的新目录：现在才注册，事件读取已经排空
+        if (!newDirs.isEmpty()) {
+            Set<Watched> fresh = new LinkedHashSet<>(newDirs);
+            newDirs.clear();
+            for (Watched w : fresh) {
+                Path root = roots.get(w.mountId());
+                if (root == null || !wanted.contains(w.mountId())) {
+                    continue;
+                }
+                Path dir = "/".equals(w.relDir()) ? root : root.resolve(w.relDir().substring(1));
+                if (Files.isDirectory(dir)) {
+                    registerTree(ws, w.mountId(), dir, w.relDir(), 0);
+                }
+            }
         }
     }
 
@@ -238,42 +254,41 @@ public class AlbumWatcher {
         }
     }
 
-    private void collect(WatchService ws, WatchKey key) {
+    private void collect(WatchKey key) {
         Watched w = keys.get(key);
         if (w == null) {
             key.reset();
             return;
         }
-        boolean newDir = false;
+        boolean changed = false;
         for (WatchEvent<?> event : key.pollEvents()) {
             if (event.kind() == StandardWatchEventKinds.OVERFLOW) {
                 // 事件队列溢出：整目录重新比对即可补齐
-                markDirty(w.mountId(), w.relDir());
+                changed = true;
                 continue;
             }
             Path name = (Path) event.context();
             if (name == null) {
                 continue;
             }
+            changed = true;
             String childRel = MediaScanner.childRel(w.relDir(), name.toString());
             Path root = roots.get(w.mountId());
-            if (root == null) {
+            if (root == null || event.kind() != StandardWatchEventKinds.ENTRY_CREATE) {
                 continue;
             }
             Path child = "/".equals(childRel) ? root : root.resolve(childRel.substring(1));
-            if (event.kind() == StandardWatchEventKinds.ENTRY_CREATE
-                    && Files.isDirectory(child, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                newDir = registerTree(ws, w.mountId(), child, childRel, 0) > 0 || newDir;
+            if (Files.isDirectory(child, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                newDirs.add(new Watched(w.mountId(), childRel));   // 稍后注册，本轮先交给父目录比对
             }
+        }
+        if (changed) {
             markDirty(w.mountId(), w.relDir());
         }
         if (!key.reset()) {
             // 该目录已不可访问：交给父目录的比对清理
             keys.remove(key);
             markDirty(w.mountId(), parentRel(w.relDir()));
-        }
-        if (newDir) {
-            flushIfDue(true);
         }
     }
 

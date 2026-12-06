@@ -257,6 +257,52 @@ class MediaScannerTest {
         assertThat(relPaths()).containsExactlyInAnyOrder("/2024/a.jpg", "/2024/b.jpg");
     }
 
+    /** 事件同步必须更新目录指纹，而且反复触发同一目录不能顶碎 (mount_id, rel_path) 唯一索引 */
+    @Test
+    void repeatedWatchedDirSyncUpdatesFingerprintInsteadOfInserting() throws Exception {
+        write("2024/a.jpg");
+        scan();
+        assertThat(snapshot("/2024").entryCount()).isEqualTo(1);
+
+        write("2024/b.jpg");
+        scanner.syncWatchedDir(mountId, "/2024");
+        awaitRelPaths(List.of("/2024/a.jpg", "/2024/b.jpg"));
+        assertThat(snapshot("/2024").entryCount()).as("指纹要随之更新").isEqualTo(2);
+
+        // 再来一次（模拟第二个事件批次）：不应新增指纹行，也不应抛唯一约束
+        write("2024/c.jpg");
+        scanner.syncWatchedDir(mountId, "/2024");
+        awaitRelPaths(List.of("/2024/a.jpg", "/2024/b.jpg", "/2024/c.jpg"));
+        assertThat(snapshot("/2024").entryCount()).isEqualTo(3);
+        assertThat(dirStateRepository.findSnapshots(mountId).stream().map(DirSnapshot::relPath))
+                .containsExactlyInAnyOrder("/", "/2024");
+    }
+
+    /**
+     * 同步根目录时会下钻到子孙目录，必须一并载入它们的指纹；
+     * 否则子目录指纹会被当成新行插入，顶碎 (mount_id, rel_path) 唯一索引，指纹从此永不更新。
+     */
+    @Test
+    void rootSubtreeSyncCarriesChildFingerprints() throws Exception {
+        write("2024/a.jpg");
+        write("deep/2024/b.jpg");
+        scan();
+
+        write("deep/2024/c.jpg");
+        scanner.syncWatchedDir(mountId, "/");
+
+        awaitRelPaths(List.of("/2024/a.jpg", "/deep/2024/b.jpg", "/deep/2024/c.jpg"));
+        assertThat(snapshot("/deep/2024").entryCount())
+                .as("子目录指纹要是更新而不是插入失败").isEqualTo(2);
+        assertThat(dirStateRepository.findSnapshots(mountId).stream().map(DirSnapshot::relPath))
+                .containsExactlyInAnyOrder("/", "/2024", "/deep", "/deep/2024");
+    }
+
+    private DirSnapshot snapshot(String relDir) {
+        return dirStateRepository.findSnapshots(mountId).stream()
+                .filter(d -> relDir.equals(d.relPath())).findFirst().orElse(null);
+    }
+
     private int countRows(String rel) {
         Integer n = jdbcTemplate.queryForObject("select count(*) from media_item where rel_path = ?",
                 Integer.class, rel);
