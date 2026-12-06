@@ -19,8 +19,9 @@
 - 按日 / 月 / 年分组，支持挂载筛选、跳到指定月份（服务端锚点定位，无需预先加载）、缩略图大小三档切换
 - 浏览位置记忆：重新进入相册从上次查看的位置继续，向上滚动自动加载更新的照片
 - 支持选择模式，单选 / 多选批量删除（移入回收站）
-- 增量扫描：定时任务每 10 分钟比对文件大小与修改时间，外部拷贝进目录的文件自动进相册
-- 缩略图按需生成 + 扫描后预生成，生成过程有并发限流
+- 增量扫描：按**目录指纹**（目录 mtime + 条目数）跳过未变更目录，每 10 分钟的定时扫描在无事发生时只做少量 readdir、**零数据库写入**；外部拷贝进目录的文件自动进相册
+- 就地覆盖同名文件不会更新目录 mtime，因此由周期性全量核对（默认 12 小时）或挂载页的“全量重扫”兜底
+- 缩略图按需生成 + 扫描后预生成（按拍摄时间取最新 N 项，有界队列 + 并发限流）
 - 查看器支持视频/音频倍速、视频连播、同名 .srt/.vtt 字幕、播放进度跨设备同步、文件详情、"打开所在目录"
 
 ### 分享
@@ -110,7 +111,10 @@ Windows 下可用 `Start-Process -WindowStyle Hidden` 启动，或使用 WinSW /
 | `webpan.album-auto-scan` | `true` | 启动时扫描未扫描过的挂载 |
 | `webpan.album-periodic-scan` | `true` | 定时增量扫描 |
 | `webpan.album-scan-interval-ms` | `600000` | 定时扫描间隔（毫秒，最小 60000） |
+| `webpan.album-dir-fingerprint` | `true` | 目录指纹短路；关闭则每轮逐目录比对（仍不重写未变更条目） |
+| `webpan.album-full-sweep-minutes` | `720` | 超过该分钟数未做全量核对时，下一轮忽略指纹重新比对 |
 | `webpan.album-pregenerate-thumbnails` | `true` | 扫描后预生成缩略图 |
+| `webpan.album-pregenerate-limit` | `2000` | 每轮预生成缩略图的条目上限（按拍摄时间取最新，0 表示不预生成） |
 | `webpan.thumbnail-concurrency` | `4` | 缩略图并发生成上限 |
 | `webpan.recycle-retention-days` | `30` | 回收站保留天数 |
 | `webpan.upload-chunk-size` | `4194304` | 分块上传块大小（字节，最小 1MB） |
@@ -128,7 +132,7 @@ webpan/
 │       ├── layout/               # 侧边栏布局
 │       └── views/                # 登录、文件、相册、挂载、分享、回收站
 ├── src/main/java/com/liuxy/webpan/
-│   ├── album/                    # 相册扫描、媒体索引、定时任务
+│   ├── album/                    # 相册扫描、媒体索引、目录指纹、定时任务
 │   ├── auth/                     # 登录与失败限流
 │   ├── config/                   # WebpanProperties
 │   ├── fs/                       # 文件服务、虚拟路径、内容响应
@@ -199,4 +203,9 @@ mvn -Pfrontend clean package
 - SQLite 连接池固定为 1，适合单用户 / 家庭低并发场景。
 - Hibernate 负责建表（`ddl-auto=update`）；部分 Maven 镜像缺少 Flyway 的 SQLite 模块，故未启用 SQL 迁移。
 - 缩略图缓存存储在本地，删除文件后可能残留，可按需清理 `~/.webpan/thumbnails`。
+- 扫描以目录为单位决策，依赖“目录内新增/删除/改名会更新目录自身 mtime”这一文件系统语义；
+  **就地覆盖同名文件只能等周期性全量核对**。FAT/exFAT 的时间粒度为 2 秒，因此刚被改过的目录
+  （默认 20 分钟内）不会走指纹短路，避免同一时间单位内的变更被永久漏掉。若挂载在不能可靠更新
+  目录 mtime 的网络共享上，可设 `webpan.album-dir-fingerprint=false`。
+- `media_dir_state` 表存放目录指纹（每个目录一行），数量约为媒体条目数的 1%-3%；删除或改路径挂载会一并清理。
 - 分享提取码通过查询参数传递（便于 `<img>` / `<video>` 标签直接访问），请勿在不可信网络中明文传输。
