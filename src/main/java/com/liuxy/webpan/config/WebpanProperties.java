@@ -29,6 +29,12 @@ public record WebpanProperties(
         @DefaultValue("30") int recycleRetentionDays,
         /* 缩略图生成并发许可数 */
         @DefaultValue("4") int thumbnailConcurrency,
+        /* 缩略图缓存占用上限（MB），超出后逐批淘汰最旧的目录桶；0 表示不限制 */
+        @DefaultValue("4096") int thumbnailCacheMaxMb,
+        /* 监听挂载目录变更，外部拷入的照片不等定时扫描即可进相册 */
+        @DefaultValue("true") boolean albumWatch,
+        /* 每个挂载最多注册的目录数（WatchService 每个目录一个 key） */
+        @DefaultValue("20000") int albumWatchMaxDirs,
         /* 分块上传块大小（字节），默认 4MB */
         @DefaultValue("4194304") long uploadChunkSize,
         /* 登录失败多少次后锁定 */
@@ -61,6 +67,12 @@ public record WebpanProperties(
         }
         if (thumbnailConcurrency <= 0) {
             thumbnailConcurrency = 4;
+        }
+        if (thumbnailCacheMaxMb < 0) {
+            thumbnailCacheMaxMb = 0;
+        }
+        if (albumWatchMaxDirs <= 0) {
+            albumWatchMaxDirs = 20000;
         }
         if (uploadChunkSize < 1024 * 1024) {
             uploadChunkSize = 4 * 1024 * 1024;

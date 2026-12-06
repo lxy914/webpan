@@ -160,6 +160,52 @@ public class MediaScanner {
         dirStateRepository.deleteByMount(mountId);
     }
 
+    /**
+     * 文件监听触发的子树同步：只重新比对给定目录及其子孙。
+     * 与定时扫描共用同一个单线程执行器，因此不会与整轮扫描并发改写同一目录，
+     * 也不会互相干扰“消失目录”的判定。
+     */
+    public void syncWatchedDir(long mountId, String relDir) {
+        if (relDir == null || relDir.isEmpty()) {
+            return;
+        }
+        executor.submit(() -> {
+            try {
+                syncSubtree(mountId, relDir);
+            } catch (Exception e) {
+                log.debug("目录事件同步失败: mount={} dir={} ({})", mountId, relDir, e.toString());
+            }
+        });
+    }
+
+    private void syncSubtree(long mountId, String relDir) throws IOException {
+        Mount mount = mountRepository.findById(mountId).orElse(null);
+        if (mount == null || !mount.isAlbumEnabled() || !migration.migrateOnce()) {
+            return;
+        }
+        Path root = Path.of(mount.getPhysicalPath()).toAbsolutePath().normalize();
+        Path dir = "/".equals(relDir) ? root : root.resolve(relDir.substring(1)).normalize();
+        if (!dir.startsWith(root) || !Files.isDirectory(dir)) {
+            return;   // 目录自身没了：事件会落在父目录上，由父目录的比对负责清理
+        }
+        LocalDateTime now = LocalDateTime.now();
+        Map<String, DirSnapshot> states = new HashMap<>();
+        for (DirSnapshot d : dirStateRepository.findSnapshotsUnder(mountId, relDir, likePrefix(relDir))) {
+            states.put(d.relPath(), d);
+        }
+        Ctx ctx = new Ctx(mountId, mount.getVirtualPath(), true, now, Duration.ofMinutes(2),
+                states, props.albumPregenerateLimit());
+        scanDir(ctx, dir, relDir, 0);
+        cleanupGoneDirs(ctx, mount);
+        if (props.albumPregenerateThumbnails() && !ctx.pregen.isEmpty()) {
+            pregenerateThumbnails(ctx);
+        }
+        if (ctx.added + ctx.updated + ctx.removed + ctx.goneDirs > 0) {
+            log.info("目录事件同步: {} 新增 {} 变更 {} 清理 {} 消失目录 {}", relDir,
+                    ctx.added, ctx.updated, ctx.removed, ctx.goneDirs);
+        }
+    }
+
     private void doScan(long mountId, boolean requestedFull) throws IOException {
         Mount mount = mountRepository.findById(mountId).orElse(null);
         if (mount == null) {
@@ -319,16 +365,37 @@ public class MediaScanner {
         }
     }
 
-    /** 比对该目录内的媒体文件：新增 insert / 变更 update / 缺失 delete，全部在一个事务内 */
+    /**
+     * 比对该目录内的媒体文件：新增 insert / 变更 update / 缺失 delete，全部在一个事务内。
+     * 同一 rel_path 出现多行时保留 id 最大的一行（旧版本未建成唯一索引留下的重复行，自愈）。
+     */
     private void diffAndWrite(Ctx ctx, String relDir, List<FsMedia> media) {
         Map<String, MediaIndexRow> existing = new HashMap<>();
+        List<Long> dupIds = List.of();
+        // 注意：即使目录已无媒体文件也要载入数据库行，否则残留行永远不会被删除
+        Map<String, Long> seen = new HashMap<>();
+        List<Long> dups = null;
         for (MediaIndexRow row : mediaItemRepository.findInDir(ctx.mountId, relDir)) {
-            existing.put(row.name(), row);
+            Long previous = seen.put(row.name(), row.id());
+            if (previous != null) {
+                if (dups == null) {
+                    dups = new ArrayList<>();
+                }
+                dups.add(Math.min(previous, row.id()));   // 只留最大 id 那行
+            }
+            if (row.id() != null) {
+                existing.put(row.name(), row);
+            }
+        }
+        if (dups != null) {
+            dupIds = dups;
+            log.warn("发现重复条目 {} 条，清理: mount={} dir={}", dups.size(), ctx.mountId, relDir);
         }
 
         List<MediaItem> inserts = new ArrayList<>();
         List<Object[]> updates = new ArrayList<>();   // [id, MediaItem] 成对，避免 merge
         List<Long> gone = new ArrayList<>();
+        final List<Long> duplicates = dupIds;          // lambda 只能捕获最终变量
 
         for (FsMedia f : media) {
             MediaIndexRow old = existing.remove(f.name());
@@ -360,6 +427,11 @@ public class MediaScanner {
         ctx.removed += gone.size();
 
         txTemplate.executeWithoutResult(status -> {
+            if (!duplicates.isEmpty()) {
+                for (int i = 0; i < duplicates.size(); i += CHUNK) {
+                    mediaItemRepository.deleteByIds(duplicates.subList(i, Math.min(i + CHUNK, duplicates.size())));
+                }
+            }
             for (int i = 0; i < gone.size(); i += CHUNK) {
                 mediaItemRepository.deleteByIds(gone.subList(i, Math.min(i + CHUNK, gone.size())));
             }
@@ -367,7 +439,8 @@ public class MediaScanner {
                 MediaItem it = (MediaItem) u[1];
                 mediaItemRepository.updateIndex((Long) u[0], it.getName(), it.getKind(), it.getMimeType(),
                         it.getParentPath(), it.getFileSize(), it.getFileModified(), it.getTakenAt(),
-                        it.getTakenSource(), it.getWidth(), it.getHeight(), it.getDurationMs());
+                        it.getTakenSource(), it.getWidth(), it.getHeight(), it.getDurationMs(),
+                        it.getOrientation());
             }
             if (!inserts.isEmpty()) {
                 mediaItemRepository.saveAll(inserts);
@@ -443,6 +516,7 @@ public class MediaScanner {
         item.setWidth(meta.width());
         item.setHeight(meta.height());
         item.setDurationMs(meta.durationMs());
+        item.setOrientation(meta.orientation());
         return item;
     }
 
@@ -453,7 +527,7 @@ public class MediaScanner {
         for (PregenTask t : tasks) {
             thumbnailExecutor.submit(() -> {
                 try {
-                    thumbnailService.thumbnail(t.virtualPath(), 400);
+                    thumbnailService.thumbnail(t.virtualPath(), 400, t.orientation());
                 } catch (Exception ignored) {
                     // 某些文件无法生成缩略图（格式不支持等），跳过；按需请求时会再试
                 }
@@ -480,7 +554,7 @@ public class MediaScanner {
                 .truncatedTo(ChronoUnit.MILLIS);
     }
 
-    private static String childRel(String relDir, String name) {
+    static String childRel(String relDir, String name) {
         return "/".equals(relDir) ? "/" + name : relDir + "/" + name;
     }
 
@@ -497,7 +571,7 @@ public class MediaScanner {
         return sb.append("/%").toString();
     }
 
-    private static boolean isSkippedDir(String name) {
+    static boolean isSkippedDir(String name) {
         if (name.isEmpty()) {
             return false;
         }
@@ -520,8 +594,8 @@ public class MediaScanner {
     private record FsMedia(Path path, String name, String kind, long size, LocalDateTime modified) {
     }
 
-    /** 待预生成缩略图的条目（虚拟路径 + 排序用的拍摄时间） */
-    private record PregenTask(String virtualPath, LocalDateTime mtime) {
+    /** 待预生成缩略图的条目（虚拟路径 + 排序用的拍摄时间 + 已解析的 EXIF 方向） */
+    private record PregenTask(String virtualPath, LocalDateTime mtime, Integer orientation) {
     }
 
     /** 一轮扫描的上下文与计数器 */
@@ -563,7 +637,7 @@ public class MediaScanner {
                 return;
             }
             LocalDateTime mtime = meta.takenAt() != null ? meta.takenAt() : f.modified();
-            pregen.offer(new PregenTask(virtualRoot + childRel(relDir, f.name()), mtime));
+            pregen.offer(new PregenTask(virtualRoot + childRel(relDir, f.name()), mtime, meta.orientation()));
             while (pregen.size() > pregenLimit) {
                 pregen.poll();   // 丢弃最旧的，保留时间线首屏附近的新内容
             }

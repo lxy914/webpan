@@ -25,6 +25,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         "webpan.data-dir=./target/test-data",
         "webpan.album-auto-scan=false",
         "webpan.album-periodic-scan=false",
+        "webpan.album-watch=false",
         "webpan.album-pregenerate-thumbnails=false"
 })
 class MediaScannerTest {
@@ -184,6 +185,84 @@ class MediaScannerTest {
         assertThat(indexExists("idx_media_dir_mount_rel")).isTrue();
     }
 
+    /**
+     * 事件触发的子树同步：新增文件不等定时扫描即可进索引。
+     * syncWatchedDir 扫的是后台单线程队列，这里轮询等待而不是再跑一轮扫描，
+     * 避免“靠下一轮扫描才能看到”掩盖事件同步本身失效。
+     */
+    @Test
+    void watchedDirSyncPicksUpNewFilesImmediately() throws Exception {
+        write("2024/a.jpg");
+        scan();
+        assertThat(relPaths()).containsExactly("/2024/a.jpg");
+
+        write("2024/new.jpg");
+        scanner.syncWatchedDir(mountId, "/2024");
+        awaitRelPaths(List.of("/2024/a.jpg", "/2024/new.jpg"));
+    }
+
+    /** 整个子目录被删除后，同步其父目录应一并清理条目与目录指纹 */
+    @Test
+    void subtreeSyncCleansDeletedDirectory() throws Exception {
+        write("2024/a.jpg");
+        write("2024/sub/b.jpg");
+        scan();
+        assertThat(relPaths()).hasSize(2);
+
+        Files.delete(root.resolve("2024/sub/b.jpg"));
+        Files.delete(root.resolve("2024/sub"));
+        scanner.syncWatchedDir(mountId, "/2024");
+
+        awaitRelPaths(List.of("/2024/a.jpg"));
+        assertThat(dirStateRepository.findSnapshots(mountId).stream().map(DirSnapshot::relPath))
+                .as("消失目录的指纹也要删除")
+                .doesNotContain("/2024/sub");
+    }
+
+    /**
+     * 历史遗留的重复行（旧版本未建成 unique 索引）必须收敛成一行，收敛后 unique 索引才能重建，
+     * 重建后再扫一轮也不能顶碎约束。
+     */
+    @Test
+    void duplicateRowsAreReconciledWithoutBreakingTheScan() throws Exception {
+        write("2024/a.jpg");
+        write("2024/b.jpg");
+        scan();
+
+        // 模拟迁移前的库：去掉唯一索引后插入一条同 rel_path 的重复行
+        jdbcTemplate.execute("DROP INDEX IF EXISTS idx_media_mount_rel");
+        java.util.Map<String, Object> row = jdbcTemplate.queryForMap(
+                "select mount_id, rel_path, name, kind, mime_type, parent_path, file_size, file_modified, "
+                        + "taken_at, taken_source, width, height, duration_ms from media_item where rel_path = '/2024/a.jpg'");
+        jdbcTemplate.update("insert into media_item (mount_id, rel_path, name, kind, mime_type, parent_path, "
+                        + "file_size, file_modified, taken_at, taken_source, width, height, duration_ms) "
+                        + "values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                row.get("mount_id"), row.get("rel_path"), row.get("name"), row.get("kind"), row.get("mime_type"),
+                row.get("parent_path"), row.get("file_size"), row.get("file_modified"), row.get("taken_at"),
+                row.get("taken_source"), row.get("width"), row.get("height"), row.get("duration_ms"));
+        assertThat(countRows("/2024/a.jpg")).as("有重复行时 unique 索引建不起来").isEqualTo(2);
+
+        // 指纹认为目录未变更，需要全量比对才会发现重复行
+        scan(true);
+
+        assertThat(countRows("/2024/a.jpg")).as("重复行应只留一条").isEqualTo(1);
+        assertThat(scanner.status(mountId).phase()).as("扫描不得因重复行失败").isEqualTo("completed");
+        assertThat(relPaths()).containsExactlyInAnyOrder("/2024/a.jpg", "/2024/b.jpg");
+
+        // 收敛后才能重建唯一索引（迁移就是这么做的）；重建后再扫一轮，确认写入不会顶碎约束
+        jdbcTemplate.execute("CREATE UNIQUE INDEX idx_media_mount_rel ON media_item (mount_id, rel_path)");
+        assertThat(indexExists("idx_media_mount_rel")).isTrue();
+        scan(true);
+        assertThat(scanner.status(mountId).phase()).as("索引就位后重复扫描不能失败").isEqualTo("completed");
+        assertThat(relPaths()).containsExactlyInAnyOrder("/2024/a.jpg", "/2024/b.jpg");
+    }
+
+    private int countRows(String rel) {
+        Integer n = jdbcTemplate.queryForObject("select count(*) from media_item where rel_path = ?",
+                Integer.class, rel);
+        return n == null ? 0 : n;
+    }
+
     private MediaItem oldRow(String rel, String name, long size, LocalDateTime mtime) {
         MediaItem item = new MediaItem();
         item.setMountId(mountId);
@@ -214,6 +293,18 @@ class MediaScannerTest {
 
     private List<String> relPaths() {
         return mediaItemRepository.findRelPaths(mountId);
+    }
+
+    /** 等待后台同步把索引变成期望状态（syncWatchedDir 是异步提交的） */
+    private void awaitRelPaths(List<String> expected) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 20_000;
+        while (System.currentTimeMillis() < deadline) {
+            if (relPaths().equals(expected)) {
+                return;
+            }
+            Thread.sleep(100);
+        }
+        assertThat(relPaths()).isEqualTo(expected);
     }
 
     private void scan() throws InterruptedException {

@@ -18,6 +18,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
         "webpan.album-auto-scan=false",
         "webpan.album-periodic-scan=false",
         "webpan.album-pregenerate-thumbnails=false",
+        "webpan.album-watch=false",
         // total_changes() 是逐连接累加的，多连接会让“本轮写了多少行”失真，这里固定单连接只为取指标
         "spring.datasource.hikari.maximum-pool-size=1"
 })

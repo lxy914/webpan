@@ -160,8 +160,10 @@ public class AlbumController {
 
     @GetMapping("/stats")
     public Map<String, Long> stats() {
-        long images = mediaItemRepository.countByKind("image");
-        long videos = mediaItemRepository.countByKind("video");
-        return Map.of("images", images, "videos", videos);
+        Map<String, Long> byKind = new HashMap<>();
+        for (Object[] row : mediaItemRepository.countGroupByKind()) {
+            byKind.put((String) row[0], ((Number) row[1]).longValue());
+        }
+        return Map.of("images", byKind.getOrDefault("image", 0L), "videos", byKind.getOrDefault("video", 0L));
     }
 }

@@ -14,7 +14,11 @@ public interface MediaItemRepository extends JpaRepository<MediaItem, Long> {
 
     long countByMountId(Long mountId);
 
-    long countByKind(String kind);
+    /**
+     * 一次分组查询得到各类型的条目数（替代逐类型的全表 count）。
+     */
+    @Query("select m.kind, count(m) from MediaItem m group by m.kind")
+    List<Object[]> countGroupByKind();
 
     /** 该挂载已索引的全部相对路径（诊断与测试用） */
     @Query("select m.relPath from MediaItem m where m.mountId = :mountId")
@@ -41,13 +45,13 @@ public interface MediaItemRepository extends JpaRepository<MediaItem, Long> {
     @Query("update MediaItem m set m.name = :name, m.kind = :kind, m.mimeType = :mimeType, "
             + "m.parentPath = :parentPath, m.fileSize = :fileSize, m.fileModified = :fileModified, "
             + "m.takenAt = :takenAt, m.takenSource = :takenSource, m.width = :width, m.height = :height, "
-            + "m.durationMs = :durationMs where m.id = :id")
+            + "m.durationMs = :durationMs, m.orientation = :orientation where m.id = :id")
     int updateIndex(@Param("id") Long id, @Param("name") String name, @Param("kind") String kind,
                     @Param("mimeType") String mimeType, @Param("parentPath") String parentPath,
                     @Param("fileSize") long fileSize, @Param("fileModified") LocalDateTime fileModified,
                     @Param("takenAt") LocalDateTime takenAt, @Param("takenSource") String takenSource,
                     @Param("width") Integer width, @Param("height") Integer height,
-                    @Param("durationMs") Long durationMs);
+                    @Param("durationMs") Long durationMs, @Param("orientation") Integer orientation);
 
     /** 按主键批量删除已不存在的条目（分块由调用方控制，避免超出 SQLite 变量数上限） */
     @Modifying

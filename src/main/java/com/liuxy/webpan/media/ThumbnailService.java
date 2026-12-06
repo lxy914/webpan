@@ -80,6 +80,14 @@ public class ThumbnailService {
 
     /** 返回缓存后的缩略图文件路径 */
     public Path thumbnail(String virtualPath, int width) {
+        return thumbnail(virtualPath, width, null);
+    }
+
+    /**
+     * @param knownOrientation 扫描阶段已从 EXIF 读到的方向（1-8），传入可省一次元数据解析；
+     *                         为空时回退到仍从文件读。方向不参与缓存键（输出一律是转正的图）。
+     */
+    public Path thumbnail(String virtualPath, int width, Integer knownOrientation) {
         VirtualPathResolver.Resolved resolved = resolver.resolve(virtualPath);
         Path file = resolved.physical();
         if (!Files.isRegularFile(file)) {
@@ -120,7 +128,7 @@ public class ThumbnailService {
             if (Files.isRegularFile(cached)) {
                 return cached;
             }
-            Result result = generate(file, kind, tmp, w);
+            Result result = generate(file, kind, tmp, w, knownOrientation);
             if (result == Result.DONE) {
                 try {
                     Files.createDirectories(cached.getParent());
@@ -200,10 +208,10 @@ public class ThumbnailService {
         }
     }
 
-    private Result generate(Path file, String kind, Path out, int width) {
+    private Result generate(Path file, String kind, Path out, int width, Integer knownOrientation) {
         boolean attempted = false;
         if ("image".equals(kind)) {
-            Result result = generateFromImage(file, out, width);
+            Result result = generateFromImage(file, out, width, knownOrientation);
             if (result == Result.DONE) {
                 return Result.DONE;
             }
@@ -216,7 +224,7 @@ public class ThumbnailService {
         return generateWithFfmpeg(file, out, width) ? Result.DONE : Result.FAILED;
     }
 
-    private Result generateFromImage(Path file, Path out, int width) {
+    private Result generateFromImage(Path file, Path out, int width, Integer knownOrientation) {
         try (ImageInputStream iis = ImageIO.createImageInputStream(file.toFile())) {
             if (iis == null) {
                 return Result.FAILED;
@@ -232,7 +240,8 @@ public class ThumbnailService {
                 if (image == null) {
                     return Result.FAILED;
                 }
-                int orientation = readOrientation(file);
+                int orientation = knownOrientation != null && knownOrientation >= 1 && knownOrientation <= 8
+                        ? knownOrientation : readOrientation(file);   // 数据库里已知的方向优先
                 return writeJpeg(scale(image, width, orientation), out) ? Result.DONE : Result.FAILED;
             } finally {
                 reader.dispose();

@@ -129,6 +129,20 @@ class ThumbnailServiceTest {
         assertThat(Files.size(thumbnails.thumbnail(vp, 400))).isPositive();
     }
 
+    @Test
+    void knownOrientationIsUsedInsteadOfReParsingExif() throws Exception {
+        // ImageIO 写出的 JPEG 不带 EXIF 方向，因此输出发生旋转只能来自传入的 knownOrientation
+        writeJpeg("rot1.jpg", 600, 400);
+        writeJpeg("rot6.jpg", 600, 400);
+
+        BufferedImage straight = ImageIO.read(thumbnails.thumbnail(virtualRoot + "/rot1.jpg", 400, 1).toFile());
+        assertThat(straight.getWidth()).isEqualTo(400);
+        assertThat(straight.getHeight()).isLessThan(straight.getWidth());
+
+        BufferedImage turned = ImageIO.read(thumbnails.thumbnail(virtualRoot + "/rot6.jpg", 400, 6).toFile());
+        assertThat(turned.getHeight()).as("orientation=6 输出竖图").isGreaterThan(turned.getWidth());
+    }
+
     private List<Path> markers() throws IOException {
         try (Stream<Path> all = Files.walk(props.thumbnailsPath())) {
             return all.filter(p -> p.getFileName().toString().endsWith(".fail")).toList();

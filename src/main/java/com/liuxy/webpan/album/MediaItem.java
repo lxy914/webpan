@@ -6,7 +6,8 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
-import jakarta.persistence.Table;import lombok.Getter;
+import jakarta.persistence.Table;
+import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
@@ -76,4 +77,11 @@ public class MediaItem {
 
     @Column(name = "duration_ms")
     private Long durationMs;
+
+    /**
+     * EXIF 方向 1-8，空表示未记录或无 EXIF。
+     * 扫描时已读一遍元数据，缩略图生成直接复用，不再二次解析 EXIF。
+     */
+    @Column(name = "orientation")
+    private Integer orientation;
 }

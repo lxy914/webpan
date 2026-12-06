@@ -17,6 +17,13 @@ public interface MediaDirStateRepository extends JpaRepository<MediaDirState, Lo
             + "from MediaDirState d where d.mountId = :mountId")
     List<DirSnapshot> findSnapshots(@Param("mountId") long mountId);
 
+    /** 载入某个目录及其子孙目录的指纹，用于事件触发的子树同步（prefix 由调用方做 LIKE 转义并用 '!' 转义符） */
+    @Query("select new com.liuxy.webpan.album.DirSnapshot(d.id, d.relPath, d.dirModified, d.entryCount, d.childDirCount) "
+            + "from MediaDirState d where d.mountId = :mountId "
+            + "and (d.relPath = :dir or d.relPath like :prefix escape '!')")
+    List<DirSnapshot> findSnapshotsUnder(@Param("mountId") long mountId, @Param("dir") String dir,
+                                         @Param("prefix") String prefix);
+
     /** 定向更新快照，避免 merge 带来的额外 SELECT */
     @Modifying
     @Transactional

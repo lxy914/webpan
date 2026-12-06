@@ -20,6 +20,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@code idx_media_mount_rel} 根本没有被建出来——Hibernate 的 {@code ddl-auto=update}
  * 只会为新建表发出建表语句与普通索引，已存在表上的 unique 索引会被跳过。
  * 缺少该唯一约束时，重复行可以无声写入并使按目录比对留下永久悬挂的旧行。
+ * <p>不变量：本类跑完后同一 (mount_id, rel_path) 只会有一行。运行期按目录比对时若仍发现重复行
+ * （例如索引创建失败），也会就地收敛为最大 id 的一行并记日志，不会因此让整轮扫描失败。
  */
 @Component
 public class MediaIndexMigration {

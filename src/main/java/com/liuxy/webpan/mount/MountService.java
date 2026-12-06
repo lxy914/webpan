@@ -1,5 +1,6 @@
 package com.liuxy.webpan.mount;
 
+import com.liuxy.webpan.album.AlbumWatcher;
 import com.liuxy.webpan.album.MediaItemRepository;
 import com.liuxy.webpan.album.MediaScanner;
 import com.liuxy.webpan.common.ApiException;
@@ -27,13 +28,16 @@ public class MountService {
     private final MediaItemRepository mediaItemRepository;
     private final ShareRepository shareRepository;
     private final MediaScanner mediaScanner;
+    private final AlbumWatcher albumWatcher;
 
     public MountService(MountRepository mountRepository, MediaItemRepository mediaItemRepository,
-                        ShareRepository shareRepository, MediaScanner mediaScanner) {
+                        ShareRepository shareRepository, MediaScanner mediaScanner,
+                        AlbumWatcher albumWatcher) {
         this.mountRepository = mountRepository;
         this.mediaItemRepository = mediaItemRepository;
         this.shareRepository = shareRepository;
         this.mediaScanner = mediaScanner;
+        this.albumWatcher = albumWatcher;
     }
 
     public record MountRequest(String name, String physicalPath, String virtualPath,
@@ -68,6 +72,7 @@ public class MountService {
         log.info("新增挂载: {} -> {} ({})", mount.getVirtualPath(), mount.getPhysicalPath(), mount.getName());
         if (mount.isAlbumEnabled()) {
             mediaScanner.scanAsync(mount.getId());
+            albumWatcher.watch(mount.getId());
         }
         return toDto(mount);
     }
@@ -76,6 +81,7 @@ public class MountService {
         Mount mount = get(id);
         String oldVirtual = mount.getVirtualPath();
         String oldPhysical = mount.getPhysicalPath();
+        boolean wasAlbum = mount.isAlbumEnabled();
         apply(mount, request);
         boolean pathChanged = !oldVirtual.equals(mount.getVirtualPath()) || !oldPhysical.equals(mount.getPhysicalPath());
         if (pathChanged) {
@@ -87,8 +93,16 @@ public class MountService {
             mount.setLastFullSweepAt(null);
         }
         mountRepository.save(mount);
-        if (pathChanged && mount.isAlbumEnabled()) {
-            mediaScanner.scanAsync(mount.getId());
+        if (pathChanged) {
+            albumWatcher.rewatch(id);   // 旧目录的监听 key 要释放，新路径重新注册
+        }
+        if (mount.isAlbumEnabled()) {
+            if (pathChanged || !wasAlbum) {
+                mediaScanner.scanAsync(id);
+                albumWatcher.watch(id);
+            }
+        } else if (wasAlbum) {
+            albumWatcher.unwatch(id);
         }
         return toDto(mount);
     }
@@ -96,6 +110,7 @@ public class MountService {
     @Transactional
     public void delete(long id) {
         Mount mount = get(id);
+        albumWatcher.unwatch(id);
         mediaItemRepository.deleteByMount(id);
         mediaScanner.clearDirStates(id);
         shareRepository.deleteByPath(mount.getVirtualPath(), mount.getVirtualPath() + "/%");

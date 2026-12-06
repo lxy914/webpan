@@ -9,7 +9,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 // 使用独立的数据目录，避免测试污染真实的 ~/.webpan 数据
-@SpringBootTest(properties = "webpan.data-dir=./target/test-data")
+@SpringBootTest(properties = {
+        "webpan.data-dir=./target/test-data",
+        "webpan.album-auto-scan=false",
+        "webpan.album-periodic-scan=false",
+        "webpan.album-watch=false"
+})
 class WebpanApplicationTests {
 
     static {
