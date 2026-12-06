@@ -14,8 +14,11 @@ import org.springframework.stereotype.Service;
 
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
+import javax.imageio.ImageReader;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageInputStream;
 import javax.imageio.stream.ImageOutputStream;
 import java.awt.Color;
 import java.awt.Graphics2D;
@@ -26,8 +29,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -35,12 +40,28 @@ import java.util.concurrent.TimeUnit;
 /**
  * 缩略图服务：图片用 ImageIO 缩放（含 EXIF 方向校正），
  * 视频与 ImageIO 不支持的格式（HEIC/AVIF 等）用 ffmpeg 抽帧。
- * 生成结果按 路径+大小+修改时间+宽度 哈希缓存在数据目录。
+ * 生成结果按 路径+大小+修改时间+宽度档位 哈希缓存在数据目录。
  */
 @Service
 public class ThumbnailService {
 
     private static final Logger log = LoggerFactory.getLogger(ThumbnailService.class);
+
+    /**
+     * 宽度档位：请求归一到不小于自身的最小档位。
+     * 否则 w=399/401/512 这类任意值会为同一张图各存一份副本并各解一次码。
+     */
+    private static final int[] WIDTH_BUCKETS = {128, 240, 400, 800, 1200, 1600};
+    /** 缺省宽度（与 AlbumView 一致） */
+    private static final int DEFAULT_WIDTH = 400;
+    /**
+     * 失败负缓存有效期。坏文件/不支持的格式若不记失败，每次请求都会重新尝试，
+     * 走 ffmpeg 的单次最长可达 40s（两次超时）；到期后重试一次，
+     * 给挂载恢复、安装 ffmpeg 等情况留出机会。
+     */
+    private static final long FAILURE_TTL_MS = TimeUnit.HOURS.toMillis(6);
+    /** JPEG 降采样倍率上限（DCT 格式的安全范围，也足够控制内存） */
+    private static final int MAX_SUBSAMPLING = 16;
 
     private final VirtualPathResolver resolver;
     private final WebpanProperties props;
@@ -68,47 +89,57 @@ public class ThumbnailService {
         if (kind == null) {
             throw ApiException.badRequest("不是图片或视频");
         }
-        int w = Math.max(64, Math.min(width <= 0 ? 400 : width, 1600));
+        int w = bucket(width);
 
-        String hash;
+        // 版本键：文件被替换后大小/时间变化，正负缓存一起失效
+        String version;
         try {
-            hash = hashOf(virtualPath + "|" + Files.size(file) + "|" + Files.getLastModifiedTime(file).toMillis() + "|" + w);
+            version = virtualPath + "|" + Files.size(file) + "|" + Files.getLastModifiedTime(file).toMillis();
         } catch (IOException e) {
             throw ApiException.notFound("文件不可访问");
         }
-        Path cached = cacheDir.resolve(hash.substring(0, 2)).resolve(hash + ".jpg");
+        Path cached = cachePath(hashOf(version + "|" + w), ".jpg");
         if (Files.isRegularFile(cached)) {
             return cached;
+        }
+        Path marker = cachePath(hashOf(version), ".fail");
+        if (recentlyFailed(marker)) {
+            throw ApiException.notFound("无法生成缩略图");
         }
 
         Path tmp;
         try {
+            Files.createDirectories(cacheDir);
             tmp = Files.createTempFile(cacheDir, "thumb-", ".jpg");
         } catch (IOException e) {
             throw ApiException.notFound("无法创建缩略图缓存");
         }
         generatePermits.acquireUninterruptibly();
         try {
-            boolean ok = false;
-            if ("image".equals(kind)) {
-                ok = generateFromImage(file, tmp, w);
+            // 排队期间可能已被其它请求生成，再查一次避免重复解码
+            if (Files.isRegularFile(cached)) {
+                return cached;
             }
-            if (!ok) {
-                ok = generateWithFfmpeg(file, tmp, w);
-            }
-            if (!ok) {
-                throw ApiException.notFound("无法生成缩略图");
-            }
-            try {
-                Files.createDirectories(cached.getParent());
-                Files.move(tmp, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } catch (IOException e) {
+            Result result = generate(file, kind, tmp, w);
+            if (result == Result.DONE) {
                 try {
-                    Files.move(tmp, cached, StandardCopyOption.REPLACE_EXISTING);
-                } catch (IOException ex) {
-                    throw ApiException.notFound("写入缩略图缓存失败");
+                    Files.createDirectories(cached.getParent());
+                    Files.move(tmp, cached, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+                } catch (IOException e) {
+                    try {
+                        Files.move(tmp, cached, StandardCopyOption.REPLACE_EXISTING);
+                    } catch (IOException ex) {
+                        throw ApiException.notFound("写入缩略图缓存失败");
+                    }
                 }
+                deleteQuietly(marker);
+                return cached;
             }
+            // 解码器齐备仍失败才记失败；缺 ffmpeg 一类的“能力不足”不惩罚到 TTL
+            if (result == Result.FAILED) {
+                markFailure(marker);
+            }
+            throw ApiException.notFound("无法生成缩略图");
         } finally {
             generatePermits.release();
             try {
@@ -117,22 +148,126 @@ public class ThumbnailService {
                 // 临时文件清理失败不影响主流程
             }
         }
-        return cached;
     }
 
-    private boolean generateFromImage(Path file, Path out, int width) {
+    private enum Result { DONE, FAILED, UNAVAILABLE }
+
+    /** 归一到固定宽度档位，兼做上下限限制 */
+    private static int bucket(int width) {
+        int w = width <= 0 ? DEFAULT_WIDTH : width;
+        for (int bucket : WIDTH_BUCKETS) {
+            if (w <= bucket) {
+                return bucket;
+            }
+        }
+        return WIDTH_BUCKETS[WIDTH_BUCKETS.length - 1];
+    }
+
+    private Path cachePath(String hash, String suffix) {
+        return cacheDir.resolve(hash.substring(0, 2)).resolve(hash + suffix);
+    }
+
+    private boolean recentlyFailed(Path marker) {
         try {
-            BufferedImage image = ImageIO.read(file.toFile());
-            if (image == null) {
+            if (!Files.isRegularFile(marker)) {
                 return false;
             }
-            int orientation = readOrientation(file);
-            BufferedImage scaled = scale(image, width, orientation);
-            return writeJpeg(scaled, out);
-        } catch (Exception e) {
-            log.debug("图片缩略图生成失败: {} ({})", file, e.getMessage());
+            if (System.currentTimeMillis() - Files.getLastModifiedTime(marker).toMillis() < FAILURE_TTL_MS) {
+                return true;
+            }
+            // 过期：删掉标记，本轮重新尝试
+            Files.deleteIfExists(marker);
+            return false;
+        } catch (IOException e) {
             return false;
         }
+    }
+
+    private void markFailure(Path marker) {
+        try {
+            Files.createDirectories(marker.getParent());
+            Files.writeString(marker, LocalDateTime.now().toString());
+        } catch (IOException e) {
+            log.debug("写入缩略图失败标记失败: {}", e.getMessage());
+        }
+    }
+
+    private void deleteQuietly(Path path) {
+        try {
+            Files.deleteIfExists(path);
+        } catch (IOException ignored) {
+            // 标记残留会在 TTL 后自行过期
+        }
+    }
+
+    private Result generate(Path file, String kind, Path out, int width) {
+        boolean attempted = false;
+        if ("image".equals(kind)) {
+            Result result = generateFromImage(file, out, width);
+            if (result == Result.DONE) {
+                return Result.DONE;
+            }
+            attempted = result == Result.FAILED;
+        }
+        if (!ffmpegAvailable()) {
+            return attempted ? Result.FAILED : Result.UNAVAILABLE;
+        }
+        // 视频尝试在 1 秒处抽帧，失败则取第一帧
+        return generateWithFfmpeg(file, out, width) ? Result.DONE : Result.FAILED;
+    }
+
+    private Result generateFromImage(Path file, Path out, int width) {
+        try (ImageInputStream iis = ImageIO.createImageInputStream(file.toFile())) {
+            if (iis == null) {
+                return Result.FAILED;
+            }
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(iis);
+            if (!readers.hasNext()) {
+                return Result.UNAVAILABLE;   // ImageIO 无对应解码器，交给 ffmpeg
+            }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(iis, true, true);
+                BufferedImage image = readSubsampled(reader, width);
+                if (image == null) {
+                    return Result.FAILED;
+                }
+                int orientation = readOrientation(file);
+                return writeJpeg(scale(image, width, orientation), out) ? Result.DONE : Result.FAILED;
+            } finally {
+                reader.dispose();
+            }
+        } catch (Exception e) {
+            log.debug("图片缩略图生成失败: {} ({})", file, e.getMessage());
+            return Result.FAILED;
+        }
+    }
+
+    /**
+     * 整数倍降采样解码：JPEG 只需解出 1/ss 的像素。
+     * 全解一张 6000x4000 约要 90MB 位图，降到 1/10 后不到 1MB，
+     * 首屏并发 4 路时这是内存与 GC 压力的主要米头。
+     */
+    private static BufferedImage readSubsampled(ImageReader reader, int width) throws IOException {
+        int ss = 1;
+        try {
+            int srcW = reader.getWidth(0);
+            int srcH = reader.getHeight(0);
+            // 两轴都保留 >= width，旋转方向（orientation 6/8）也不会缩小到目标以下
+            ss = Math.max(1, Math.min(MAX_SUBSAMPLING, Math.min(srcW / width, srcH / width)));
+        } catch (Exception ignored) {
+            ss = 1;
+        }
+        ImageReadParam param = reader.getDefaultReadParam();
+        if (ss > 1) {
+            try {
+                param.setSourceSubsampling(ss, ss, 0, 0);
+            } catch (UnsupportedOperationException | IllegalArgumentException ignored) {
+                // 该解码器不支持降采样，回到全尺寸读取
+                param = reader.getDefaultReadParam();
+            }
+        }
+        return reader.read(0, param);
     }
 
     private static int readOrientation(Path file) {
@@ -196,9 +331,6 @@ public class ThumbnailService {
     }
 
     private boolean generateWithFfmpeg(Path file, Path out, int width) {
-        if (!ffmpegAvailable()) {
-            return false;
-        }
         // 视频尝试在 1 秒处抽帧，失败则取第一帧
         return runFfmpeg(file, out, width, true) || runFfmpeg(file, out, width, false);
     }
