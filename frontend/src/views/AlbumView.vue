@@ -91,8 +91,8 @@
         show-icon
       >
         <template #title>
-          正在扫描相册：{{ scanningMount.name }}（{{ scanningMount.scan.processed }} /
-          {{ scanningMount.scan.total }}），完成后会自动刷新
+          正在扫描相册：{{ scanningMount.name }}（已比对 {{ scanningMount.scan.processed }} 个文件，
+          跳过 {{ scanningMount.scan.dirsSkipped }} 个未变更目录），完成后会自动刷新
         </template>
       </el-alert>
 

@@ -48,6 +48,9 @@
           <template #default="{ row }">
             <template v-if="row.scan && row.scan.phase === 'scanning'">
               <el-progress :percentage="scanPercent(row)" :stroke-width="6" />
+              <div class="scan-sub" v-if="row.scan.dirsSkipped">
+                跳过 {{ row.scan.dirsSkipped }} 个未变更目录
+              </div>
             </template>
             <el-tag v-else-if="row.scan && row.scan.phase === 'starting'" size="small">
               准备扫描…
@@ -61,16 +64,24 @@
             <span v-else class="muted light">未扫描</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="210" align="right">
+        <el-table-column label="操作" width="260" align="right">
           <template #default="{ row }">
             <el-button
               text
               type="primary"
               size="small"
               :disabled="!row.albumEnabled || isScanning(row)"
-              @click="scan(row)"
+              @click="scan(row, false)"
             >
-              扫描
+              增量扫描
+            </el-button>
+            <el-button
+              text
+              size="small"
+              :disabled="!row.albumEnabled || isScanning(row)"
+              @click="scan(row, true)"
+            >
+              全量重扫
             </el-button>
             <el-button text size="small" @click="openEdit(row)">编辑</el-button>
             <el-button text type="danger" size="small" @click="remove(row)">删除</el-button>
@@ -238,10 +249,10 @@ async function save() {
   }
 }
 
-async function scan(row) {
+async function scan(row, full) {
   try {
-    await api.post(`/mounts/${row.id}/scan`)
-    ElMessage.success('已开始扫描')
+    await api.post(`/mounts/${row.id}/scan?full=${full ? 'true' : 'false'}`)
+    ElMessage.success(full ? '已开始全量重扫' : '已开始增量扫描')
     load(false)
   } catch (e) {
     // 已提示
@@ -267,3 +278,12 @@ async function remove(row) {
   }
 }
 </script>
+
+<style scoped>
+.scan-sub {
+  font-size: 11px;
+  color: var(--el-text-color-secondary);
+  line-height: 1.4;
+  margin-top: 2px;
+}
+</style>

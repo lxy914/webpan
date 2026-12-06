@@ -47,6 +47,10 @@ public class Mount {
     @Column(name = "last_scan_at")
     private LocalDateTime lastScanAt;
 
+    /** 上次忽略目录指纹、逐目录重新比对的时间（周期性全量核对） */
+    @Column(name = "last_full_sweep_at")
+    private LocalDateTime lastFullSweepAt;
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
 }

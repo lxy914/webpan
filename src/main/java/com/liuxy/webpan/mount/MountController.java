@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -45,7 +46,8 @@ public class MountController {
     }
 
     @PostMapping("/{id}/scan")
-    public Map<String, Boolean> scan(@PathVariable long id) {
-        return Map.of("started", mountService.scan(id));
+    public Map<String, Boolean> scan(@PathVariable long id,
+                                    @RequestParam(defaultValue = "false") boolean full) {
+        return Map.of("started", mountService.scan(id, full));
     }
 }

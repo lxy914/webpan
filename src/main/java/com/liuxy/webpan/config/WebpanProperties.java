@@ -17,6 +17,12 @@ public record WebpanProperties(
         @DefaultValue("true") boolean albumPeriodicScan,
         /* 定时扫描间隔（毫秒） */
         @DefaultValue("600000") long albumScanIntervalMs,
+        /* 是否启用目录指纹短路（关闭则每轮逐目录比对，仍不会重写未变更条目） */
+        @DefaultValue("true") boolean albumDirFingerprint,
+        /* 距上次全量核对超过该分钟数时，本轮忽略目录指纹重新比对（用于兜底就地覆盖的同名文件） */
+        @DefaultValue("720") int albumFullSweepMinutes,
+        /* 每轮扫描后预生成缩略图的最大条目数（按拍摄时间取最新，其余按需在访问时生成） */
+        @DefaultValue("2000") int albumPregenerateLimit,
         /* 扫描完成后预生成缩略图（使用单线程池，避免首屏白块） */
         @DefaultValue("true") boolean albumPregenerateThumbnails,
         /* 回收站保留天数 */
@@ -43,6 +49,12 @@ public record WebpanProperties(
         }
         if (albumScanIntervalMs < 60_000) {
             albumScanIntervalMs = 60_000;
+        }
+        if (albumFullSweepMinutes < 1) {
+            albumFullSweepMinutes = 720;
+        }
+        if (albumPregenerateLimit < 0) {
+            albumPregenerateLimit = 0;
         }
         if (recycleRetentionDays <= 0) {
             recycleRetentionDays = 30;

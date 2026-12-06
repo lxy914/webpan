@@ -72,8 +72,10 @@ public class MountService {
         if (pathChanged) {
             // 路径变化后原有相册索引失效，清空重新扫描
             mediaItemRepository.deleteByMount(id);
+            mediaScanner.clearDirStates(id);
             shareRepository.deleteByPath(oldVirtual, oldVirtual + "/%");
             mount.setLastScanAt(null);
+            mount.setLastFullSweepAt(null);
         }
         mountRepository.save(mount);
         if (pathChanged && mount.isAlbumEnabled()) {
@@ -86,17 +88,23 @@ public class MountService {
     public void delete(long id) {
         Mount mount = get(id);
         mediaItemRepository.deleteByMount(id);
+        mediaScanner.clearDirStates(id);
         shareRepository.deleteByPath(mount.getVirtualPath(), mount.getVirtualPath() + "/%");
         mountRepository.delete(mount);
         log.info("删除挂载: {} ({})", mount.getVirtualPath(), mount.getName());
     }
 
     public boolean scan(long id) {
+        return scan(id, false);
+    }
+
+    /** @param full true 时忽略目录指纹，重新比对每个目录 */
+    public boolean scan(long id, boolean full) {
         Mount mount = get(id);
         if (!mount.isAlbumEnabled()) {
             throw ApiException.badRequest("该挂载未启用相册扫描");
         }
-        return mediaScanner.scanAsync(id);
+        return mediaScanner.scanAsync(id, full);
     }
 
     private void apply(Mount mount, MountRequest request) {

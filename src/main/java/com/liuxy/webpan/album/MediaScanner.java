@@ -9,72 +9,110 @@ import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
-import java.nio.file.FileVisitResult;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.PriorityQueue;
 import java.util.Set;
-import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
- * 相册扫描器：遍历挂载目录，提取拍摄时间等信息增量入库。
- * 单线程扫描避免多个挂载同时扫描造成磁盘抖动；扫描完成后可选预生成缩略图。
+ * 相册扫描器：按目录指纹做增量扫描。
+ *
+ * <p>与"每轮全量遍历 + 逐文件查库比对"的做法不同，这里以目录为单位决策：
+ * <ul>
+ *   <li>扫描开始时一次性载入全部目录指纹（1 条 SELECT，目录数远小于文件数）；</li>
+ *   <li>叶子目录（上次不含子目录）的 mtime 与指纹一致 → 整个目录不列出、不比对、不写库；</li>
+ *   <li>含子目录的目录仍需列出以取得子目录 mtime，但 mtime + 条目数一致时跳过其中的文件比对；</li>
+ *   <li>需要比对时只查该目录的 media_item 行（走 mount_id + parent_path 索引），
+ *       新增才 INSERT、变更才 UPDATE、目录内缺失的才 DELETE，未变更条目一行 SQL 都不发；</li>
+ *   <li>整个目录的写操作在一个事务内完成，目录指纹与媒体行同时生效，中途崩溃不会漏文件。</li>
+ * </ul>
+ * 因此"无变更的一轮扫描"= 载入指纹 + 少量 readdir + 零写入。
+ *
+ * <p>已知取舍：就地覆盖同名文件（只改文件 mtime、不改目录 mtime）不会被指纹发现，
+ * 由周期性全量核对（{@code webpan.album-full-sweep-minutes}）或手动"全量重扫"兜底。
  */
 @Service
 public class MediaScanner {
 
     private static final Logger log = LoggerFactory.getLogger(MediaScanner.class);
 
-    private static final int SAVE_BATCH = 100;
+    /** 递归深度上限，防御异常目录结构 */
+    private static final int MAX_DEPTH = 64;
+    /** IN 条件分块，避免超出 SQLite 变量数上限 */
+    private static final int CHUNK = 400;
 
     private final MountRepository mountRepository;
     private final MediaItemRepository mediaItemRepository;
+    private final MediaDirStateRepository dirStateRepository;
     private final MediaMetadataReader metadataReader;
     private final ThumbnailService thumbnailService;
     private final WebpanProperties props;
+    private final TransactionTemplate txTemplate;
+    private final MediaIndexMigration migration;
 
+    /** 单线程扫描，避免多个挂载同时扫描造成磁盘抖动 */
     private final ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "album-scanner");
         t.setDaemon(true);
         return t;
     });
 
-    /** 预生成缩略图的独立线程池（2 并发），不阻塞扫描队列 */
-    private final ExecutorService thumbnailExecutor = Executors.newFixedThreadPool(2, r -> {
-        Thread t = new Thread(r, "album-pregenerate");
-        t.setDaemon(true);
-        return t;
-    });
+    /** 预生成缩略图的独立线程池：有界队列 + 低优先级，积压时丢弃任务（前端按需生成兜底） */
+    private final ThreadPoolExecutor thumbnailExecutor = new ThreadPoolExecutor(2, 2,
+            60L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(4096),
+            r -> {
+                Thread t = new Thread(r, "album-pregenerate");
+                t.setDaemon(true);
+                t.setPriority(Thread.MIN_PRIORITY);
+                return t;
+            }, new ThreadPoolExecutor.DiscardPolicy());
 
     private final ConcurrentHashMap<Long, ScanStatus> states = new ConcurrentHashMap<>();
     private final Set<Long> running = ConcurrentHashMap.newKeySet();
 
     public MediaScanner(MountRepository mountRepository, MediaItemRepository mediaItemRepository,
-                        MediaMetadataReader metadataReader, ThumbnailService thumbnailService,
-                        WebpanProperties props) {
+                        MediaDirStateRepository dirStateRepository, MediaMetadataReader metadataReader,
+                        ThumbnailService thumbnailService, WebpanProperties props,
+                        PlatformTransactionManager transactionManager, MediaIndexMigration migration) {
         this.mountRepository = mountRepository;
         this.mediaItemRepository = mediaItemRepository;
+        this.dirStateRepository = dirStateRepository;
         this.metadataReader = metadataReader;
         this.thumbnailService = thumbnailService;
         this.props = props;
+        this.txTemplate = new TransactionTemplate(transactionManager);
+        this.migration = migration;
     }
 
-    public record ScanStatus(Long mountId, int total, int processed, String phase,
+    public record ScanStatus(Long mountId, int total, int processed, int dirsScanned, int dirsSkipped,
+                             int added, int updated, int removed, String phase,
                              LocalDateTime startedAt, LocalDateTime finishedAt) {
 
         public static ScanStatus idle(Long mountId) {
-            return new ScanStatus(mountId, 0, 0, "idle", null, null);
+            return new ScanStatus(mountId, 0, 0, 0, 0, 0, 0, 0, "idle", null, null);
         }
     }
 
@@ -86,19 +124,29 @@ public class MediaScanner {
         return running.contains(mountId);
     }
 
-    /** 异步触发扫描；已在扫描中则返回 false */
+    /** 异步触发增量扫描；已在扫描中则返回 false */
     public boolean scanAsync(long mountId) {
+        return scanAsync(mountId, false);
+    }
+
+    /**
+     * 异步触发扫描。
+     *
+     * @param full true 时忽略目录指纹，逐个目录重新比对（首轮扫描、手动"全量重扫"）
+     */
+    public boolean scanAsync(long mountId, boolean full) {
         if (!running.add(mountId)) {
             return false;
         }
-        states.put(mountId, new ScanStatus(mountId, 0, 0, "starting", LocalDateTime.now(), null));
+        states.put(mountId, new ScanStatus(mountId, 0, 0, 0, 0, 0, 0, 0, "starting", LocalDateTime.now(), null));
         executor.submit(() -> {
             try {
-                doScan(mountId);
+                doScan(mountId, full);
             } catch (Exception e) {
                 log.error("扫描相册失败, mountId={}", mountId, e);
                 ScanStatus s = status(mountId);
-                states.put(mountId, new ScanStatus(mountId, s.total(), s.processed(), "failed",
+                states.put(mountId, new ScanStatus(mountId, s.total(), s.processed(), s.dirsScanned(),
+                        s.dirsSkipped(), s.added(), s.updated(), s.removed(), "failed",
                         s.startedAt(), LocalDateTime.now()));
             } finally {
                 running.remove(mountId);
@@ -107,152 +155,346 @@ public class MediaScanner {
         return true;
     }
 
-    private void doScan(long mountId) throws IOException {
+    /** 挂载被删除/改路径时清理目录指纹 */
+    public void clearDirStates(long mountId) {
+        dirStateRepository.deleteByMount(mountId);
+    }
+
+    private void doScan(long mountId, boolean requestedFull) throws IOException {
         Mount mount = mountRepository.findById(mountId).orElse(null);
         if (mount == null) {
-            states.put(mountId, new ScanStatus(mountId, 0, 0, "failed", LocalDateTime.now(), LocalDateTime.now()));
+            states.put(mountId, new ScanStatus(mountId, 0, 0, 0, 0, 0, 0, 0, "failed",
+                    LocalDateTime.now(), LocalDateTime.now()));
             return;
         }
         Path root = Path.of(mount.getPhysicalPath()).toAbsolutePath().normalize();
         if (!Files.isDirectory(root)) {
             log.warn("挂载目录不存在, mountId={}, path={}", mountId, root);
-            states.put(mountId, new ScanStatus(mountId, 0, 0, "failed", LocalDateTime.now(), LocalDateTime.now()));
+            ScanStatus s = status(mountId);
+            states.put(mountId, new ScanStatus(mountId, s.total(), s.processed(), s.dirsScanned(),
+                    s.dirsSkipped(), s.added(), s.updated(), s.removed(), "failed",
+                    s.startedAt(), LocalDateTime.now()));
             return;
         }
 
-        // 1. 收集媒体文件（相册只收图片与视频）
-        List<Path> files = new ArrayList<>();
-        Files.walkFileTree(root, new SimpleFileVisitor<>() {
-            @Override
-            public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                if (!dir.equals(root) && isSkippedDir(dir.getFileName().toString())) {
-                    return FileVisitResult.SKIP_SUBTREE;
-                }
-                return FileVisitResult.CONTINUE;
-            }
-
-            @Override
-            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                if (attrs.isRegularFile()) {
-                    String kind = MediaTypes.kind(file.getFileName().toString());
-                    if ("image".equals(kind) || "video".equals(kind)) {
-                        files.add(file);
-                    }
-                }
-                return FileVisitResult.CONTINUE;
-            }
-
-            @Override
-            public FileVisitResult visitFileFailed(Path file, IOException exc) {
-                return FileVisitResult.CONTINUE;
-            }
-        });
-
-        int total = files.size();
-        LocalDateTime startedAt = status(mountId).startedAt() != null ? status(mountId).startedAt() : LocalDateTime.now();
-        states.put(mountId, new ScanStatus(mountId, total, 0, "scanning", startedAt, null));
-        log.info("开始扫描相册: {} ({}) 共 {} 个媒体文件", mount.getName(), root, total);
-
-        // 2. 逐个比对入库
-        String runId = UUID.randomUUID().toString();
-        int processed = 0;
-        List<MediaItem> batch = new ArrayList<>(SAVE_BATCH);
-        List<MediaItem> changed = new ArrayList<>();
-        for (Path file : files) {
-            processed++;
-            try {
-                ItemResult result = buildItem(mountId, root, file, runId);
-                if (result.item() != null) {
-                    batch.add(result.item());
-                    if (result.changed()) {
-                        changed.add(result.item());
-                    }
-                }
-            } catch (Exception e) {
-                log.debug("处理媒体文件失败: {} ({})", file, e.getMessage());
-            }
-            if (batch.size() >= SAVE_BATCH) {
-                mediaItemRepository.saveAll(batch);
-                batch.clear();
-            }
-            if (processed % 10 == 0 || processed == total) {
-                states.put(mountId, new ScanStatus(mountId, total, processed, "scanning", startedAt, null));
-            }
-        }
-        if (!batch.isEmpty()) {
-            mediaItemRepository.saveAll(batch);
+        if (!migration.migrateOnce()) {
+            ScanStatus s = status(mountId);
+            states.put(mountId, new ScanStatus(mountId, s.total(), s.processed(), s.dirsScanned(),
+                    s.dirsSkipped(), s.added(), s.updated(), s.removed(), "failed",
+                    s.startedAt(), LocalDateTime.now()));
+            return;
         }
 
-        // 3. 清理已不存在的文件记录
-        int removed = mediaItemRepository.deleteStale(mountId, runId);
+        LocalDateTime now = LocalDateTime.now();
+        boolean full = requestedFull || !props.albumDirFingerprint() || fullSweepDue(mount, now);
 
-        // 4. 更新扫描时间
-        mount.setLastScanAt(LocalDateTime.now());
+        // 目录指纹一次性载入；处理过的目录从 map 中移除，剩下的即为已消失的目录
+        Map<String, DirSnapshot> dirStates = new HashMap<>();
+        for (DirSnapshot d : dirStateRepository.findSnapshots(mountId)) {
+            dirStates.put(d.relPath(), d);
+        }
+
+        int quietMinutes = (int) Math.max(2, TimeUnit.MILLISECONDS.toMinutes(Math.max(
+                2 * props.albumScanIntervalMs(), Duration.ofMinutes(5).toMillis())));
+        Ctx ctx = new Ctx(mountId, mount.getVirtualPath(), full, now,
+                Duration.ofMinutes(quietMinutes), dirStates, props.albumPregenerateLimit());
+
+        publish(ctx, mountId, "scanning", false);
+        log.info("开始扫描相册: {} ({}) 模式={}", mount.getName(), root, full ? "全量" : "增量");
+        scanDir(ctx, root, "/", 0);
+
+        cleanupGoneDirs(ctx, mount);
+
+        mount.setLastScanAt(now);
+        if (full) {
+            mount.setLastFullSweepAt(now);
+        }
         mountRepository.save(mount);
 
-        states.put(mountId, new ScanStatus(mountId, total, processed, "completed", startedAt, LocalDateTime.now()));
-        log.info("相册扫描完成: {} 共 {} 个文件, 新增/变更 {}, 清理 {} 条记录",
-                mount.getName(), total, changed.size(), removed);
+        publish(ctx, mountId, "completed", true);
+        log.info("相册扫描完成: {} 目录 {}/跳过 {}, 媒体 {} 个: 新增 {} 变更 {} 清理 {}, 消失目录 {}{}",
+                mount.getName(), ctx.dirsScanned, ctx.dirsSkipped, ctx.found,
+                ctx.added, ctx.updated, ctx.removed, ctx.goneDirs,
+                ctx.errors > 0 ? ", 失败目录 " + ctx.errors : "");
 
-        // 5. 预生成缩略图（仅本次新增/变更的条目）
-        if (props.albumPregenerateThumbnails() && !changed.isEmpty()) {
-            pregenerateThumbnails(mount, changed);
+        if (props.albumPregenerateThumbnails() && !ctx.pregen.isEmpty()) {
+            pregenerateThumbnails(ctx);
         }
     }
 
-    private void pregenerateThumbnails(Mount mount, List<MediaItem> items) {
-        List<String> virtualPaths = new ArrayList<>(items.size());
-        for (MediaItem item : items) {
-            virtualPaths.add(mount.getVirtualPath() + ("/".equals(item.getRelPath()) ? "" : item.getRelPath()));
+    private boolean fullSweepDue(Mount mount, LocalDateTime now) {
+        LocalDateTime last = mount.getLastFullSweepAt();
+        return last == null || last.plusMinutes(props.albumFullSweepMinutes()).isBefore(now);
+    }
+
+    /**
+     * 递归扫描单个目录：先按指纹决定是否列出，再决定是否比对该目录内的文件。
+     */
+    private void scanDir(Ctx ctx, Path dir, String relDir, int depth) {
+        if (depth > MAX_DEPTH) {
+            log.warn("目录层级超过 {} 层，跳过: {}", MAX_DEPTH, dir);
+            return;
         }
-        log.info("预生成缩略图: {} 共 {} 项", mount.getName(), virtualPaths.size());
-        for (String virtualPath : virtualPaths) {
+        BasicFileAttributes dirAttrs;
+        try {
+            dirAttrs = Files.readAttributes(dir, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException e) {
+            // 目录不可访问：已从指纹表移除，不会被误判为消失目录而删除既有条目
+            log.debug("无法读取目录属性: {} ({})", dir, e.getMessage());
+            return;
+        }
+        if (!dirAttrs.isDirectory() || dirAttrs.isSymbolicLink()) {
+            return;
+        }
+        LocalDateTime dirModified = millisOf(dirAttrs);
+        DirSnapshot snap = ctx.dirStates.remove(relDir);
+
+        // 叶子目录且指纹一致：整目录跳过，一次 IO 与一条 SQL 都不发
+        if (snap != null && !ctx.full && snap.childDirCount() == 0
+                && snap.dirModified().equals(dirModified) && quietEnough(ctx, dirModified)) {
+            ctx.dirsSkipped++;
+            return;
+        }
+
+        List<FsMedia> media = new ArrayList<>();
+        List<Path> subDirs = new ArrayList<>();
+        List<String> subRels = new ArrayList<>();
+        int entries = 0;
+        int childDirs = 0;
+        try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {
+            for (Path p : ds) {
+                BasicFileAttributes a;
+                try {
+                    a = Files.readAttributes(p, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                } catch (IOException e) {
+                    continue;
+                }
+                entries++;
+                String name = p.getFileName().toString();
+                if (a.isDirectory()) {
+                    if (!isSkippedDir(name)) {
+                        childDirs++;
+                        subDirs.add(p);
+                        subRels.add(childRel(relDir, name));
+                    }
+                    continue;
+                }
+                if (!a.isRegularFile()) {
+                    continue;   // 符号链接、设备文件等不进相册
+                }
+                String kind = MediaTypes.kind(name);
+                if (!"image".equals(kind) && !"video".equals(kind)) {
+                    continue;
+                }
+                media.add(new FsMedia(p, name, kind, a.size(), millisOf(a)));
+            }
+        } catch (IOException e) {
+            // 目录无法列出（权限/IO 错误）：保留既有条目，不动指纹
+            log.debug("列出目录失败: {} ({})", dir, e.getMessage());
+            return;
+        }
+        ctx.found += media.size();
+
+        // 目录自身 mtime 与条目数均未变化：文件未增删，跳过该目录内的比对（仍需下钻子目录）
+        boolean unchanged = snap != null && snap.dirModified().equals(dirModified) && snap.entryCount() == entries;
+        if (unchanged && !ctx.full) {
+            ctx.dirsSkipped++;
+        } else {
+            try {
+                diffAndWrite(ctx, relDir, media);
+                writeDirState(ctx, relDir, snap, dirModified, entries, childDirs);
+                ctx.dirsScanned++;
+            } catch (Exception e) {
+                // 单个目录失败不影响其余目录；指纹未更新，下一轮会重试
+                ctx.errors++;
+                log.warn("比对目录失败: {} ({})", dir, e.toString());
+            }
+        }
+
+        for (int i = 0; i < subDirs.size(); i++) {
+            scanDir(ctx, subDirs.get(i), subRels.get(i), depth + 1);
+        }
+        if (((ctx.dirsScanned + ctx.dirsSkipped) & 15) == 0) {
+            publish(ctx, ctx.mountId, "scanning", false);
+        }
+    }
+
+    /** 比对该目录内的媒体文件：新增 insert / 变更 update / 缺失 delete，全部在一个事务内 */
+    private void diffAndWrite(Ctx ctx, String relDir, List<FsMedia> media) {
+        Map<String, MediaIndexRow> existing = new HashMap<>();
+        for (MediaIndexRow row : mediaItemRepository.findInDir(ctx.mountId, relDir)) {
+            existing.put(row.name(), row);
+        }
+
+        List<MediaItem> inserts = new ArrayList<>();
+        List<Object[]> updates = new ArrayList<>();   // [id, MediaItem] 成对，避免 merge
+        List<Long> gone = new ArrayList<>();
+
+        for (FsMedia f : media) {
+            MediaIndexRow old = existing.remove(f.name());
+            boolean changed = old == null
+                    || old.fileSize() != f.size()
+                    || !Objects.equals(old.fileModified(), f.modified())
+                    || old.takenAt() == null;
+            if (old != null && !changed) {
+                ctx.processed++;
+                continue;   // 未变更：什么都不做
+            }
+            MediaMetadataReader.Meta meta = readMeta(ctx, f);
+            MediaItem item = toItem(ctx.mountId, relDir, f, meta);
+            if (old == null) {
+                inserts.add(item);
+                ctx.added++;
+            } else {
+                updates.add(new Object[]{old.id(), item});
+                ctx.updated++;
+            }
+            ctx.processed++;
+            ctx.enqueue(f, meta, relDir);
+        }
+        for (MediaIndexRow row : existing.values()) {
+            if (row.id() != null) {
+                gone.add(row.id());
+            }
+        }
+        ctx.removed += gone.size();
+
+        txTemplate.executeWithoutResult(status -> {
+            for (int i = 0; i < gone.size(); i += CHUNK) {
+                mediaItemRepository.deleteByIds(gone.subList(i, Math.min(i + CHUNK, gone.size())));
+            }
+            for (Object[] u : updates) {
+                MediaItem it = (MediaItem) u[1];
+                mediaItemRepository.updateIndex((Long) u[0], it.getName(), it.getKind(), it.getMimeType(),
+                        it.getParentPath(), it.getFileSize(), it.getFileModified(), it.getTakenAt(),
+                        it.getTakenSource(), it.getWidth(), it.getHeight(), it.getDurationMs());
+            }
+            if (!inserts.isEmpty()) {
+                mediaItemRepository.saveAll(inserts);
+            }
+        });
+    }
+
+    /**
+     * 写目录指纹。必须与媒体行的增删改同事务，否则中途崩溃会留下"指纹已更新但条目缺失"的漏洞。
+     * 本方法在 diffAndWrite 之后、同一轮扫描内被调用，此处单独开事务窗口极小。
+     */
+    private void writeDirState(Ctx ctx, String relDir, DirSnapshot snap, LocalDateTime dirModified,
+                               int entries, int childDirs) {
+        LocalDateTime checkedAt = ctx.now;
+        txTemplate.executeWithoutResult(status -> {
+            if (snap == null) {
+                MediaDirState state = new MediaDirState();
+                state.setMountId(ctx.mountId);
+                state.setRelPath(relDir);
+                state.setDirModified(dirModified);
+                state.setEntryCount(entries);
+                state.setChildDirCount(childDirs);
+                state.setCheckedAt(checkedAt);
+                dirStateRepository.save(state);
+            } else {
+                dirStateRepository.touch(snap.id(), dirModified, entries, childDirs, checkedAt);
+            }
+        });
+    }
+
+    /** 指纹表中剩余的目录 = 本轮没有访问到 = 已被删除（或改名为隐藏目录） */
+    private void cleanupGoneDirs(Ctx ctx, Mount mount) {
+        if (ctx.dirStates.isEmpty()) {
+            return;
+        }
+        List<DirSnapshot> gone = new ArrayList<>(ctx.dirStates.values());
+        txTemplate.executeWithoutResult(status -> {
+            List<Long> ids = new ArrayList<>(gone.size());
+            for (DirSnapshot d : gone) {
+                mediaItemRepository.deleteUnderDir(ctx.mountId, d.relPath(), likePrefix(d.relPath()));
+                ids.add(d.id());
+            }
+            for (int i = 0; i < ids.size(); i += CHUNK) {
+                dirStateRepository.deleteByIds(ids.subList(i, Math.min(i + CHUNK, ids.size())));
+            }
+        });
+        ctx.goneDirs = gone.size();
+        log.info("清理已消失的目录: {} 个 (挂载 {})", gone.size(), mount.getName());
+    }
+
+    private MediaMetadataReader.Meta readMeta(Ctx ctx, FsMedia f) {
+        try {
+            return metadataReader.read(f.path(), f.kind(), f.modified());
+        } catch (Exception e) {
+            log.debug("读取媒体元数据失败: {} ({})", f.path(), e.getMessage());
+            return new MediaMetadataReader.Meta(f.modified(), "mtime", null, null, null, null);
+        }
+    }
+
+    private MediaItem toItem(long mountId, String relDir, FsMedia f, MediaMetadataReader.Meta meta) {
+        MediaItem item = new MediaItem();
+        item.setMountId(mountId);
+        item.setRelPath(childRel(relDir, f.name()));
+        item.setParentPath(relDir);
+        item.setName(f.name());
+        item.setKind(f.kind());
+        item.setMimeType(MediaTypes.mime(f.name()));
+        item.setFileSize(f.size());
+        item.setFileModified(f.modified());
+        LocalDateTime takenAt = meta.takenAt() == null ? f.modified() : meta.takenAt();
+        item.setTakenAt(takenAt.truncatedTo(ChronoUnit.MILLIS));
+        item.setTakenSource(meta.source());
+        item.setWidth(meta.width());
+        item.setHeight(meta.height());
+        item.setDurationMs(meta.durationMs());
+        return item;
+    }
+
+    private void pregenerateThumbnails(Ctx ctx) {
+        List<PregenTask> tasks = new ArrayList<>(ctx.pregen);
+        tasks.sort(Comparator.comparing(PregenTask::mtime).reversed());   // 新的（时间线首屏）优先
+        log.info("预生成缩略图: {} 项（队列上限 {}）", tasks.size(), props.albumPregenerateLimit());
+        for (PregenTask t : tasks) {
             thumbnailExecutor.submit(() -> {
                 try {
-                    thumbnailService.thumbnail(virtualPath, 400);
+                    thumbnailService.thumbnail(t.virtualPath(), 400);
                 } catch (Exception ignored) {
-                    // 某些文件无法生成缩略图（格式不支持等），跳过
+                    // 某些文件无法生成缩略图（格式不支持等），跳过；按需请求时会再试
                 }
             });
         }
     }
 
-    private record ItemResult(MediaItem item, boolean changed) {
+    private void publish(Ctx ctx, long mountId, String phase, boolean finished) {
+        states.put(mountId, new ScanStatus(mountId, ctx.found, ctx.processed, ctx.dirsScanned,
+                ctx.dirsSkipped, ctx.added, ctx.updated, ctx.removed, phase,
+                ctx.now, finished ? LocalDateTime.now() : null));
+    }
+    /**
+     * mtime 粒度保护：文件系统的时间戳精度可能粗至 1-2 秒（exFAT/FAT、部分网络共享），
+     * 刚被改动过的目录不信任指纹，避免"同一秒内新增文件"被永久漏掉。
+     */
+    private boolean quietEnough(Ctx ctx, LocalDateTime dirModified) {
+        return dirModified.isBefore(ctx.now.minus(ctx.quietWindow));
     }
 
-    private ItemResult buildItem(long mountId, Path root, Path file, String runId) throws IOException {
-        String rel = "/" + root.relativize(file).toString().replace('\\', '/');
-        long size = Files.size(file);
-        LocalDateTime modified = LocalDateTime.ofInstant(
-                Files.getLastModifiedTime(file).toInstant(), ZoneId.systemDefault());
+    /** 统一截断到毫秒：SQLite 侧 LocalDateTime 以 epoch 毫秒存储，保留纳秒会导致永远判定为"已变更" */
+    private static LocalDateTime millisOf(BasicFileAttributes attrs) {
+        return LocalDateTime.ofInstant(attrs.lastModifiedTime().toInstant(), ZoneId.systemDefault())
+                .truncatedTo(ChronoUnit.MILLIS);
+    }
 
-        MediaItem item = mediaItemRepository.findByMountIdAndRelPath(mountId, rel).orElse(null);
-        if (item != null && item.getFileSize() == size && Objects.equals(item.getFileModified(), modified)
-                && item.getTakenAt() != null) {
-            item.setScanRun(runId);
-            return new ItemResult(item, false);
+    private static String childRel(String relDir, String name) {
+        return "/".equals(relDir) ? "/" + name : relDir + "/" + name;
+    }
+
+    /** LIKE 前缀：转义 ! % _ （文件名中合法），使 /a/b 只匹配 /a/b/ 之下的路径 */
+    static String likePrefix(String relDir) {
+        StringBuilder sb = new StringBuilder(relDir.length() + 4);
+        for (int i = 0; i < relDir.length(); i++) {
+            char c = relDir.charAt(i);
+            if (c == '!' || c == '%' || c == '_') {
+                sb.append('!');
+            }
+            sb.append(c);
         }
-        boolean creating = item == null;
-        if (creating) {
-            item = new MediaItem();
-            item.setMountId(mountId);
-            item.setRelPath(rel);
-        }
-        String name = file.getFileName().toString();
-        String kind = MediaTypes.kind(name);
-        item.setName(name);
-        item.setKind(kind);
-        item.setMimeType(MediaTypes.mime(name));
-        item.setFileSize(size);
-        item.setFileModified(modified);
-        MediaMetadataReader.Meta meta = metadataReader.read(file, kind, modified);
-        item.setTakenAt(meta.takenAt());
-        item.setTakenSource(meta.source());
-        item.setWidth(meta.width());
-        item.setHeight(meta.height());
-        item.setDurationMs(meta.durationMs());
-        item.setScanRun(runId);
-        return new ItemResult(item, true);
+        return sb.append("/%").toString();
     }
 
     private static boolean isSkippedDir(String name) {
@@ -272,5 +514,59 @@ public class MediaScanner {
     public void shutdown() {
         executor.shutdownNow();
         thumbnailExecutor.shutdownNow();
+    }
+
+    /** 单个媒体文件的磁盘快照 */
+    private record FsMedia(Path path, String name, String kind, long size, LocalDateTime modified) {
+    }
+
+    /** 待预生成缩略图的条目（虚拟路径 + 排序用的拍摄时间） */
+    private record PregenTask(String virtualPath, LocalDateTime mtime) {
+    }
+
+    /** 一轮扫描的上下文与计数器 */
+    private static final class Ctx {
+        final long mountId;
+        final String virtualRoot;
+        final boolean full;
+        final LocalDateTime now;
+        final Duration quietWindow;
+        final Map<String, DirSnapshot> dirStates;
+        final int pregenLimit;
+        /** 按拍摄时间保留最新 pregenLimit 项，避免首轮导入时无界排队 */
+        final PriorityQueue<PregenTask> pregen;
+
+        int found;
+        int processed;
+        int dirsScanned;
+        int dirsSkipped;
+        int added;
+        int updated;
+        int removed;
+        int goneDirs;
+        int errors;
+
+        Ctx(long mountId, String virtualRoot, boolean full, LocalDateTime now, Duration quietWindow,
+            Map<String, DirSnapshot> dirStates, int pregenLimit) {
+            this.mountId = mountId;
+            this.virtualRoot = virtualRoot;
+            this.full = full;
+            this.now = now;
+            this.quietWindow = quietWindow;
+            this.dirStates = dirStates;
+            this.pregenLimit = pregenLimit;
+            this.pregen = new PriorityQueue<>(Comparator.comparing(PregenTask::mtime));
+        }
+
+        void enqueue(FsMedia f, MediaMetadataReader.Meta meta, String relDir) {
+            if (pregenLimit <= 0) {
+                return;
+            }
+            LocalDateTime mtime = meta.takenAt() != null ? meta.takenAt() : f.modified();
+            pregen.offer(new PregenTask(virtualRoot + childRel(relDir, f.name()), mtime));
+            while (pregen.size() > pregenLimit) {
+                pregen.poll();   // 丢弃最旧的，保留时间线首屏附近的新内容
+            }
+        }
     }
 }

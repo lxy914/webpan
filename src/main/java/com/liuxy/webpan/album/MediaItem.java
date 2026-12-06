@@ -6,8 +6,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Index;
-import jakarta.persistence.Table;
-import lombok.Getter;
+import jakarta.persistence.Table;import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
@@ -18,9 +17,11 @@ import java.time.LocalDateTime;
  */
 @Entity
 @Table(name = "media_item", indexes = {
-        @Index(name = "idx_media_mount_rel", columnList = "mount_id, rel_path", unique = true),
+        @Index(name = "idx_media_mount_parent", columnList = "mount_id, parent_path"),
         @Index(name = "idx_media_taken", columnList = "taken_at, id")
 })
+// 注：(mount_id, rel_path) 的唯一索引由 MediaIndexMigration 用 SQL 建立，
+// 因为 ddl-auto=update 不会为已存在的表发出 unique 索引 DDL。
 @Getter
 @Setter
 @NoArgsConstructor
@@ -36,6 +37,14 @@ public class MediaItem {
     /** 相对挂载根目录的路径，以 / 开头 */
     @Column(name = "rel_path", nullable = false, length = 1024)
     private String relPath;
+
+    /**
+     * 所在目录的相对路径（挂载根为 "/"），用于按目录做增量比对。
+     * 声明为可空是为了让 Hibernate 能在已有数据的 SQLite 表上 alter table 追加该列，
+     * 实际由扫描器与首次启动的回填保证非空。
+     */
+    @Column(name = "parent_path", length = 1024)
+    private String parentPath;
 
     @Column(nullable = false, length = 512)
     private String name;
@@ -67,8 +76,4 @@ public class MediaItem {
 
     @Column(name = "duration_ms")
     private Long durationMs;
-
-    /** 最近一次扫描的批次号，用于清理已删除文件 */
-    @Column(name = "scan_run", length = 64)
-    private String scanRun;
 }

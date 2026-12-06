@@ -218,7 +218,7 @@ public class FileService {
                         newRel, source.relPath().length() + 1, source.relPath() + "/%");
             } else {
                 mediaItemRepository.updateFile(source.mount().getId(), source.relPath(), newRel,
-                        target.getFileName().toString());
+                        target.getFileName().toString(), parentOf(newRel));
             }
         } else {
             mediaItemRepository.deleteByPathOrChildren(source.mount().getId(),
@@ -458,7 +458,8 @@ public class FileService {
                 mediaItemRepository.updateChildren(resolved.mount().getId(),
                         newRel, oldRel.length() + 1, oldRel + "/%");
             } else {
-                mediaItemRepository.updateFile(resolved.mount().getId(), oldRel, newRel, newName);
+                mediaItemRepository.updateFile(resolved.mount().getId(), oldRel, newRel, newName,
+                        parentOf(newRel));
             }
         } catch (Exception e) {
             log.warn("同步相册索引失败(重命名): {}", e.getMessage());
