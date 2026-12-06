@@ -148,6 +148,10 @@ const form = reactive({
 })
 
 let timer = null
+let pollDelay = 0
+
+const SCAN_POLL_MS = 2000
+const IDLE_POLL_MS = 60000
 
 async function load(showLoading = false) {
   if (showLoading) loading.value = true
@@ -159,15 +163,32 @@ async function load(showLoading = false) {
   } finally {
     if (showLoading) loading.value = false
   }
+  schedulePolls()
+}
+
+// 有挂载在扫描时密集刷新进度，空闲时降到一分钟一次；页面不可见时不请求
+function schedulePolls() {
+  const want = mounts.value.some(isScanning) ? SCAN_POLL_MS : IDLE_POLL_MS
+  if (timer && want === pollDelay) return
+  if (timer) clearInterval(timer)
+  pollDelay = want
+  timer = setInterval(() => {
+    if (!document.hidden) load(false)
+  }, want)
+}
+
+function onVisibilityChange() {
+  if (!document.hidden) load(false)
 }
 
 onMounted(() => {
   load(true)
-  timer = setInterval(() => load(false), 3000)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onUnmounted(() => {
   if (timer) clearInterval(timer)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 
 function isScanning(row) {

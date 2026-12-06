@@ -14,7 +14,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class MountService {
@@ -44,7 +46,14 @@ public class MountService {
     }
 
     public List<MountDto> list() {
-        return mountRepository.findAllByOrderBySortOrderAscIdAsc().stream().map(this::toDto).toList();
+        // 轮询接口：一次分组查询取回所有计数，不要逐挂载 count
+        Map<Long, Long> counts = new HashMap<>();
+        for (Object[] row : mediaItemRepository.countGroupByMount()) {
+            counts.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
+        }
+        return mountRepository.findAllByOrderBySortOrderAscIdAsc().stream()
+                .map(m -> toDto(m, counts.getOrDefault(m.getId(), 0L)))
+                .toList();
     }
 
     public Mount get(long id) {
@@ -141,6 +150,10 @@ public class MountService {
     }
 
     private MountDto toDto(Mount mount) {
+        return toDto(mount, mediaItemRepository.countByMountId(mount.getId()));
+    }
+
+    private MountDto toDto(Mount mount, long mediaCount) {
         return new MountDto(
                 mount.getId(),
                 mount.getName(),
@@ -149,7 +162,7 @@ public class MountService {
                 mount.isAlbumEnabled(),
                 mount.getSortOrder(),
                 mount.getLastScanAt(),
-                mediaItemRepository.countByMountId(mount.getId()),
+                mediaCount,
                 mediaScanner.status(mount.getId()));
     }
 }

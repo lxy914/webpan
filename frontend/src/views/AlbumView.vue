@@ -324,6 +324,26 @@ async function loadMounts() {
   } catch (e) {
     // 忽略
   }
+  schedulePolls()
+}
+
+// 扫描中密集轮询进度；平时只留一个低频心跳，不再固定每 3 秒打一次 /mounts
+const POLL_ACTIVE_MS = 2000
+const POLL_IDLE_MS = 60000
+let pollDelay = 0
+
+function schedulePolls() {
+  const want = scanningMounts.value.length ? POLL_ACTIVE_MS : POLL_IDLE_MS
+  if (pollTimer && want === pollDelay) return
+  if (pollTimer) clearInterval(pollTimer)
+  pollDelay = want
+  pollTimer = setInterval(() => {
+    if (!document.hidden) loadMounts()
+  }, want)
+}
+
+function onVisibilityChange() {
+  if (!document.hidden) loadMounts()
 }
 
 function refresh() {
@@ -483,14 +503,15 @@ onMounted(() => {
   restorePosition()
   refresh()
   loadMounts()
-  pollTimer = setInterval(loadMounts, 3000)
   window.addEventListener('scroll', onScroll, { passive: true })
   window.addEventListener('keydown', onKeydown)
+  document.addEventListener('visibilitychange', onVisibilityChange)
 })
 
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
   window.removeEventListener('scroll', onScroll)
   window.removeEventListener('keydown', onKeydown)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>

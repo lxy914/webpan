@@ -21,6 +21,13 @@ public interface MediaItemRepository extends JpaRepository<MediaItem, Long> {
     List<String> findRelPaths(@Param("mountId") long mountId);
 
     /**
+     * 一次分组查询得到各挂载的条目数。/api/mounts 会被前端轮询，
+     * 逐挂载 count 会变成每个挂载一次索引扫描。
+     */
+    @Query("select m.mountId, count(m) from MediaItem m group by m.mountId")
+    List<Object[]> countGroupByMount();
+
+    /**
      * 载入某个目录直接包含的媒体条目（走 idx_media_mount_parent，只回一个目录的行）。
      * 用最小投影而非实体：避免上万实体进入持久化上下文造成的内存与脏检查开销。
      */
