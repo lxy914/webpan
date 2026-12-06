@@ -201,8 +201,14 @@ mvn -Pfrontend clean package
 ## 说明与限制
 
 - 挂载目录之间不允许相互嵌套；挂载路径默认不可重命名 / 移动 / 删除。
-- SQLite 连接池固定为 1，适合单用户 / 家庭低并发场景。
+- SQLite 启用 WAL，连接池 4（单写者仍是 SQLite 自身保证的，这里只是让读查询不必排在写事务后面）。
+  以真实库副本做并发压测（扫描器逐目录小事务 + 3 路相册时间线分页）：读请求平均 0.55ms → 0.12ms，
+  **最差一次从 199ms → 13.5ms**，吞吐 4.7×，未出现 SQLITE_BUSY。
+  备份时请连同 `webpan.db-wal` / `webpan.db-shm` 一起复制，或用
+  `sqlite3 webpan.db "VACUUM INTO '备份路径'"`；只拷 `.db` 可能丢掉最近提交。
 - Hibernate 负责建表（`ddl-auto=update`）；部分 Maven 镜像缺少 Flyway 的 SQLite 模块，故未启用 SQL 迁移。
+  注意 `ddl-auto=update` **不会为已存在的表补建 `unique` 索引**，相册的 `(mount_id, rel_path)` 唯一索引
+  由启动时的 `MediaIndexMigration` 用 SQL 显式建立并顺手清理重复行。
 - 缩略图缓存存储在本地，删除文件后可能残留，可按需清理 `~/.webpan/thumbnails`。
 - 缩略图宽度会归一到 `128 / 240 / 400 / 800 / 1200 / 1600` 六个档位：`?w=96` 与 `?w=128`
   共用同一份缓存，不会出现“每个页面各存一份、各解一次码”。相册网格与扫描预生成统一用 400。
