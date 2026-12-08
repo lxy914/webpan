@@ -223,6 +223,7 @@ const railLabel = ref('')
 let railIndex = 0
 let railEl = null
 let railSyncAt = 0
+let railScrolled = false
 let pollTimer = null
 let wasScanning = false
 
@@ -424,29 +425,60 @@ function monthText(month) {
   return `${y}年${Number(m)}月`
 }
 
+/** 找到已加载列表中该月份对应的分组（按年分组时匹配年份） */
+function findSectionForMonth(month) {
+  const prefix = group.value === 'year' ? month.slice(0, 4) : month
+  for (const section of document.querySelectorAll('.album-group')) {
+    if (!section.id.startsWith('album-group-')) continue
+    const key = section.id.substring(12)
+    if (group.value === 'year' ? key === prefix : key.startsWith(prefix)) {
+      return section
+    }
+  }
+  return null
+}
+
+/** 该月已加载则立即滚到它的分组顶部（拖动中同步滚动，无平滑动画） */
+function scrollToMonth(month) {
+  const section = findSectionForMonth(month)
+  if (!section) return false
+  const top = section.getBoundingClientRect().top + window.scrollY
+  window.scrollTo({ top: Math.max(0, top - 12), behavior: 'auto' })
+  return true
+}
+
 function railPercentForIndex(index) {
   const n = timeline.value.length
   if (n <= 1) return 0
   return (index / (n - 1)) * 100
 }
 
-function updateRailFromEvent(event) {
+function updateRailFromEvent(event, forceScroll = false) {
   if (!railEl) return
   const rect = railEl.getBoundingClientRect()
   const percent = Math.min(100, Math.max(0, ((event.clientY - rect.top) / rect.height) * 100))
   railPercent.value = percent
   const n = timeline.value.length
+  const prevIndex = railIndex
   railIndex = n <= 1 ? 0 : Math.min(n - 1, Math.max(0, Math.round((percent / 100) * (n - 1))))
   const entry = timeline.value[railIndex]
-  railLabel.value = entry ? `${monthText(entry.month)} · ${entry.count} 张` : ''
+  if (!entry) return
+  // 跨月才重新同步滚动，避免每帧都触发 scrollTo
+  if (forceScroll || railIndex !== prevIndex) {
+    railScrolled = scrollToMonth(entry.month)
+  }
+  railLabel.value = railScrolled
+    ? `${monthText(entry.month)} · ${entry.count} 张`
+    : `${monthText(entry.month)} · ${entry.count} 张（松手加载）`
 }
 
 function startRailDrag(event) {
   if (timeline.value.length === 0) return
   railEl = event.currentTarget
   railDragging.value = true
+  railScrolled = false
   event.preventDefault()
-  updateRailFromEvent(event)
+  updateRailFromEvent(event, true)
   window.addEventListener('pointermove', onRailMove)
   window.addEventListener('pointerup', endRailDrag, { once: true })
 }
@@ -466,6 +498,8 @@ function endRailDrag() {
     if (startFrom.value) backToLatest()
     return
   }
+  // 该月已在页面内：拖动时已同步滚动，松手无需重新加载
+  if (railScrolled) return
   jumpToMonth(entry.month)
 }
 
