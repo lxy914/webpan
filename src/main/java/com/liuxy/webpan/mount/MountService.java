@@ -15,7 +15,6 @@ import org.springframework.transaction.annotation.Transactional;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -51,10 +50,7 @@ public class MountService {
 
     public List<MountDto> list() {
         // 轮询接口：一次分组查询取回所有计数，不要逐挂载 count
-        Map<Long, Long> counts = new HashMap<>();
-        for (Object[] row : mediaItemRepository.countGroupByMount()) {
-            counts.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
-        }
+        Map<Long, Long> counts = mediaItemRepository.countByMount();
         return mountRepository.findAllByOrderBySortOrderAscIdAsc().stream()
                 .map(m -> toDto(m, counts.getOrDefault(m.getId(), 0L)))
                 .toList();

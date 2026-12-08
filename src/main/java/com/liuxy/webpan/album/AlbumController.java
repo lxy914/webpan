@@ -3,11 +3,6 @@ package com.liuxy.webpan.album;
 import com.liuxy.webpan.common.ApiException;
 import com.liuxy.webpan.mount.Mount;
 import com.liuxy.webpan.storage.VirtualPathResolver;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.criteria.CriteriaBuilder;
-import jakarta.persistence.criteria.CriteriaQuery;
-import jakarta.persistence.criteria.Predicate;
-import jakarta.persistence.criteria.Root;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -29,13 +24,10 @@ import java.util.Map;
 @RequestMapping("/api/album")
 public class AlbumController {
 
-    private final EntityManager entityManager;
     private final MediaItemRepository mediaItemRepository;
     private final VirtualPathResolver resolver;
 
-    public AlbumController(EntityManager entityManager, MediaItemRepository mediaItemRepository,
-                           VirtualPathResolver resolver) {
-        this.entityManager = entityManager;
+    public AlbumController(MediaItemRepository mediaItemRepository, VirtualPathResolver resolver) {
         this.mediaItemRepository = mediaItemRepository;
         this.resolver = resolver;
     }
@@ -71,47 +63,15 @@ public class AlbumController {
         int size = Math.max(1, Math.min(limit, 500));
         boolean newer = "newer".equalsIgnoreCase(direction);
 
-        CriteriaBuilder cb = entityManager.getCriteriaBuilder();
-        CriteriaQuery<MediaItem> cq = cb.createQuery(MediaItem.class);
-        Root<MediaItem> root = cq.from(MediaItem.class);
-        List<Predicate> predicates = new ArrayList<>();
-        if (kind != null && !kind.isBlank() && !"all".equals(kind)) {
-            predicates.add(cb.equal(root.get("kind"), kind));
-        }
-        if (mountId != null) {
-            predicates.add(cb.equal(root.get("mountId"), mountId));
-        }
         LocalDateTime fromTime = parseFrom(from);
-        if (fromTime != null) {
-            if (fromId != null) {
-                predicates.add(cb.or(
-                        cb.lessThan(root.get("takenAt"), fromTime),
-                        cb.and(cb.equal(root.get("takenAt"), fromTime),
-                                cb.lessThanOrEqualTo(root.get("id"), fromId))));
-            } else {
-                predicates.add(cb.lessThan(root.get("takenAt"), fromTime));
-            }
-        } else if (cursorT != null && !cursorT.isBlank() && cursorId != null) {
-            LocalDateTime t = LocalDateTime.parse(cursorT);
-            if (newer) {
-                predicates.add(cb.or(
-                        cb.greaterThan(root.get("takenAt"), t),
-                        cb.and(cb.equal(root.get("takenAt"), t), cb.greaterThan(root.get("id"), cursorId))));
-            } else {
-                predicates.add(cb.or(
-                        cb.lessThan(root.get("takenAt"), t),
-                        cb.and(cb.equal(root.get("takenAt"), t), cb.lessThan(root.get("id"), cursorId))));
-            }
-        }
-        cq.where(cb.and(predicates.toArray(new Predicate[0])));
-        if (newer) {
-            // 取距锚点最近的一批：升序取 limit+1 条，再反转回时间线倒序
-            cq.orderBy(cb.asc(root.get("takenAt")), cb.asc(root.get("id")));
-        } else {
-            cq.orderBy(cb.desc(root.get("takenAt")), cb.desc(root.get("id")));
+        LocalDateTime cursorTime = null;
+        if (fromTime == null && cursorT != null && !cursorT.isBlank() && cursorId != null) {
+            cursorTime = LocalDateTime.parse(cursorT);
         }
 
-        List<MediaItem> rows = entityManager.createQuery(cq).setMaxResults(size + 1).getResultList();
+        List<MediaItem> rows = mediaItemRepository.findPage(size + 1, kind, mountId,
+                fromTime, fromId, cursorTime, cursorId, newer);
+
         boolean hasMore = rows.size() > size;
         List<MediaItem> page = hasMore ? new ArrayList<>(rows.subList(0, size)) : rows;
         if (newer) {
@@ -160,10 +120,7 @@ public class AlbumController {
 
     @GetMapping("/stats")
     public Map<String, Long> stats() {
-        Map<String, Long> byKind = new HashMap<>();
-        for (Object[] row : mediaItemRepository.countGroupByKind()) {
-            byKind.put((String) row[0], ((Number) row[1]).longValue());
-        }
+        Map<String, Long> byKind = mediaItemRepository.countByKind();
         return Map.of("images", byKind.getOrDefault("image", 0L), "videos", byKind.getOrDefault("video", 0L));
     }
 }

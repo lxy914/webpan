@@ -42,8 +42,8 @@
 
 | 层 | 技术 |
 |---|---|
-| 后端 | Java 21 · Spring Boot 4.2（Spring Framework 7 / Hibernate 7） |
-| 数据库 | SQLite（Hikari pool=1，`ddl-auto=update`） |
+| 后端 | Java 21 · Spring Boot 4.2（Spring Framework 7 · Spring JDBC / JdbcClient） |
+| 数据库 | SQLite（Hikari pool=4 · WAL · schema.sql 建表，无 ORM） |
 | 前端 | Vue 3 · Element Plus · Vite 6 · vue-router · axios · qrcode |
 | 媒体 | metadata-extractor（EXIF）· TwelveMonkeys imageio-webp · ffmpeg（可选） |
 
@@ -66,7 +66,7 @@ cd ..
 
 # 2. 构建并启动后端
 mvn -DskipTests package
-java -jar target/webpan-0.0.1-SNAPSHOT.jar
+java -jar target/webpan-0.0.1.jar
 
 # 开发时也可以直接运行
 mvn spring-boot:run
@@ -94,7 +94,7 @@ npm run dev   # http://localhost:5173，/api 代理到 8080
 Linux 后台运行（可指定数据目录与密码）：
 
 ```bash
-nohup java -jar webpan-0.0.1-SNAPSHOT.jar \
+nohup java -jar webpan-0.0.1.jar \
   --webpan.data-dir=/srv/webpan/data \
   --webpan.auth.password='change-me' > webpan.log 2>&1 &
 ```
@@ -210,9 +210,10 @@ mvn -Pfrontend clean package
   **最差一次从 199ms → 13.5ms**，吞吐 4.7×，未出现 SQLITE_BUSY。
   备份时请连同 `webpan.db-wal` / `webpan.db-shm` 一起复制，或用
   `sqlite3 webpan.db "VACUUM INTO '备份路径'"`；只拷 `.db` 可能丢掉最近提交。
-- Hibernate 负责建表（`ddl-auto=update`）；部分 Maven 镜像缺少 Flyway 的 SQLite 模块，故未启用 SQL 迁移。
-  注意 `ddl-auto=update` **不会为已存在的表补建 `unique` 索引**，相册的 `(mount_id, rel_path)` 唯一索引
-  由启动时的 `MediaIndexMigration` 用 SQL 显式建立并顺手清理重复行。
+- 建表由 `src/main/resources/schema.sql` 负责（`spring.sql.init.mode=always`，全部为 `create ... if not exists`，
+  对已有库无副作用）；历史版本新增的列由启动期 `SchemaUpgrade` 检查后补齐（SQLite 没有 `alter table ... if not exists`）。
+  相册的 `(mount_id, rel_path)` 唯一索引仍由 `MediaIndexMigration` 建立并顺手清理重复行——
+  在还含重复行的旧库上直接建唯一索引会失败，所以不能放进启动脚本。
 - 缩略图缓存存储在 `~/.webpan/thumbnails`。`ThumbnailCacheSweeper` 每天清理一次：超过
   `webpan.thumbnail-cache-max-mb`（默认 4096MB）时按**哈希前缀目录**整桶淘汰最旧的一批（降到上限的 90%），
   顺带删掉超过 30 天的失败标记与超过 60 分钟的残留临时文件。按桶而不是按文件淘汰，是为了让清理
