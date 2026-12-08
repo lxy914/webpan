@@ -248,3 +248,7 @@ mvn -Pnative -DskipTests native:compile
   监听线程事件按目录归并，一次拷入上千个文件只会触发所属目录的一次重新比对。
 - `media_dir_state` 表存放目录指纹（每个目录一行），数量约为媒体条目数的 1%-3%；删除或改路径挂载会一并清理。
 - 分享提取码通过查询参数传递（便于 `<img>` / `<video>` 标签直接访问），请勿在不可信网络中明文传输。
+- 使用 JDK 24+ 运行时，`sqlite-jdbc` 加载本地库会触发 JNI 受限方法警告（JEP 472）。打包后的 jar 已在
+  MANIFEST 中声明 `Enable-Native-Access: ALL-UNNAMED`，`java -jar` 不再提示；用 IDEA 直接运行
+  `WebpanApplication` 时，请在 Run Configuration 的 VM options 里加 `--enable-native-access=ALL-UNNAMED`
+  （`mvn spring-boot:run` 已通过插件参数配置）。
