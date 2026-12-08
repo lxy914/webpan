@@ -83,17 +83,17 @@ public class MediaItemRepository {
         return result;
     }
 
-    /** 时间轴的一个月分桶 */
-    public record MonthCount(String month, long count) {
+    /** 时间轴的一个日分桶 */
+    public record DayCount(String date, long count) {
     }
 
     /**
-     * 按月统计条目数（相册可拖动时间轴用），返回倒序月份。
-     * taken_at 以 epoch 毫秒存储，按本地时区取 YYYY-MM，与前端显示分组一致。
+     * 按日统计条目数（相册可拖动时间轴用），返回倒序日期（YYYY-MM-DD）。
+     * taken_at 以 epoch 毫秒存储，按本地时区取日期，与前端显示分组一致。
      */
-    public List<MonthCount> countByMonth(String kind, Long mountId) {
+    public List<DayCount> countByDay(String kind, Long mountId) {
         StringBuilder sql = new StringBuilder(
-                "select strftime('%Y-%m', taken_at / 1000, 'unixepoch', 'localtime') as month, "
+                "select strftime('%Y-%m-%d', taken_at / 1000, 'unixepoch', 'localtime') as day, "
                         + "count(*) as n from media_item where taken_at is not null");
         Map<String, Object> params = new LinkedHashMap<>();
         if (kind != null && !kind.isBlank() && !"all".equals(kind)) {
@@ -104,9 +104,9 @@ public class MediaItemRepository {
             sql.append(" and mount_id = :mountId");
             params.put("mountId", mountId);
         }
-        sql.append(" group by month order by month desc");
+        sql.append(" group by day order by day desc");
         return client.sql(sql.toString()).params(params)
-                .query((rs, n) -> new MonthCount(rs.getString("month"), rs.getLong("n")))
+                .query((rs, n) -> new DayCount(rs.getString("day"), rs.getLong("n")))
                 .list();
     }
 

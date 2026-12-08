@@ -319,18 +319,18 @@ class MediaScannerTest {
         assertThat(scanner.status(mountId).updated()).as("升级后不应反复重算").isZero();
     }
 
-    /** 时间轴按月统计（前端可拖动时间轴的定位数据） */
+    /** 时间轴按日统计（前端可拖动时间轴的定位数据） */
     @Test
-    void timelineCountsByMonth() throws Exception {
+    void timelineCountsByDay() throws Exception {
         write("2024/IMG_20240102_030405.jpg");
         write("2024/IMG_20240203_040506.jpg");
         write("2024/IMG_20231231_235959.jpg");
         scan();
 
-        List<MediaItemRepository.MonthCount> months = mediaItemRepository.countByMonth("all", mountId);
-        assertThat(months).extracting(MediaItemRepository.MonthCount::month)
-                .containsExactly("2024-02", "2024-01", "2023-12");
-        assertThat(months).extracting(MediaItemRepository.MonthCount::count).containsOnly(1L);
+        List<MediaItemRepository.DayCount> days = mediaItemRepository.countByDay("all", mountId);
+        assertThat(days).extracting(MediaItemRepository.DayCount::date)
+                .containsExactly("2024-02-03", "2024-01-02", "2023-12-31");
+        assertThat(days).extracting(MediaItemRepository.DayCount::count).containsOnly(1L);
     }
 
     private DirSnapshot snapshot(String relDir) {

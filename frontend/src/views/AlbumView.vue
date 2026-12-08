@@ -343,7 +343,7 @@ async function loadTimeline() {
     const res = await api.get('/album/timeline', {
       params: { kind: kind.value, mountId: mountFilter.value || undefined }
     })
-    timeline.value = res.data.months || []
+    timeline.value = res.data.days || []
     if (!railDragging.value) syncRailToStart()
   } catch (e) {
     // 忽略
@@ -356,8 +356,8 @@ function syncRailToStart() {
     railPercent.value = 0
     return
   }
-  const month = startFrom.value?.from?.slice(0, 7)
-  const index = month ? timeline.value.findIndex((entry) => entry.month === month) : 0
+  const prefix = startFrom.value?.from?.slice(0, 10)
+  const index = prefix ? timeline.value.findIndex((entry) => entry.date.startsWith(prefix)) : 0
   railIndex = index >= 0 ? index : 0
   railPercent.value = railPercentForIndex(railIndex)
 }
@@ -407,8 +407,9 @@ watch(mountFilter, refresh)
 
 function jumpToMonth(value) {
   if (!value) return
-  const [y, m] = value.split('-')
-  startFrom.value = { from: value, label: `${y}年${Number(m)}月` }
+  const [y, m, d] = value.split('-')
+  const label = d ? `${y}年${Number(m)}月${Number(d)}日` : `${y}年${Number(m)}月`
+  startFrom.value = { from: value, label }
   clearSavedPosition()
   refresh()
 }
@@ -420,27 +421,24 @@ function backToLatest() {
 }
 
 // ---------- 可拖动时间轴 ----------
-function monthText(month) {
-  const [y, m] = month.split('-')
-  return `${y}年${Number(m)}月`
+function dateText(date) {
+  const [y, m, d] = date.split('-')
+  return `${y}年${Number(m)}月${Number(d)}日`
 }
 
-/** 找到已加载列表中该月份对应的分组（按年分组时匹配年份） */
-function findSectionForMonth(month) {
-  const prefix = group.value === 'year' ? month.slice(0, 4) : month
+/** 找到已加载列表中该日期对应的分组（按日=精确日期，按月/年=前缀） */
+function findSectionForDate(date) {
+  const key = group.value === 'day' ? date : group.value === 'month' ? date.slice(0, 7) : date.slice(0, 4)
   for (const section of document.querySelectorAll('.album-group')) {
     if (!section.id.startsWith('album-group-')) continue
-    const key = section.id.substring(12)
-    if (group.value === 'year' ? key === prefix : key.startsWith(prefix)) {
-      return section
-    }
+    if (section.id.substring(12) === key) return section
   }
   return null
 }
 
-/** 该月已加载则立即滚到它的分组顶部（拖动中同步滚动，无平滑动画） */
-function scrollToMonth(month) {
-  const section = findSectionForMonth(month)
+/** 该日已加载则立即滚到它的分组顶部（拖动中同步滚动，无平滑动画） */
+function scrollToDate(date) {
+  const section = findSectionForDate(date)
   if (!section) return false
   const top = section.getBoundingClientRect().top + window.scrollY
   window.scrollTo({ top: Math.max(0, top - 12), behavior: 'auto' })
@@ -463,13 +461,13 @@ function updateRailFromEvent(event, forceScroll = false) {
   railIndex = n <= 1 ? 0 : Math.min(n - 1, Math.max(0, Math.round((percent / 100) * (n - 1))))
   const entry = timeline.value[railIndex]
   if (!entry) return
-  // 跨月才重新同步滚动，避免每帧都触发 scrollTo
+  // 跨日才重新同步滚动，避免每帧都触发 scrollTo
   if (forceScroll || railIndex !== prevIndex) {
-    railScrolled = scrollToMonth(entry.month)
+    railScrolled = scrollToDate(entry.date)
   }
   railLabel.value = railScrolled
-    ? `${monthText(entry.month)} · ${entry.count} 张`
-    : `${monthText(entry.month)} · ${entry.count} 张（松手加载）`
+    ? `${dateText(entry.date)} · ${entry.count} 张`
+    : `${dateText(entry.date)} · ${entry.count} 张（松手加载）`
 }
 
 function startRailDrag(event) {
@@ -498,9 +496,9 @@ function endRailDrag() {
     if (startFrom.value) backToLatest()
     return
   }
-  // 该月已在页面内：拖动时已同步滚动，松手无需重新加载
+  // 该日已在页面内：拖动时已同步滚动，松手无需重新加载
   if (railScrolled) return
-  jumpToMonth(entry.month)
+  jumpToMonth(entry.date)
 }
 
 /** 滚动时把手跟随视口顶部所在月份（节流，拖动中不覆盖） */
@@ -516,7 +514,7 @@ function syncRailFromViewport() {
     }
   }
   if (!key) return
-  const index = timeline.value.findIndex((entry) => entry.month === key.slice(0, 7))
+  const index = timeline.value.findIndex((entry) => entry.date.startsWith(key))
   if (index >= 0 && index !== railIndex) {
     railIndex = index
     railPercent.value = railPercentForIndex(index)

@@ -8,6 +8,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
@@ -102,7 +103,7 @@ public class AlbumController {
         return new AlbumPage(items, nextCursor, hasMore);
     }
 
-    /** 解析起始锚点：YYYY-MM 表示该月起（即下月 1 日之前），否则按 ISO LocalDateTime 解释 */
+    /** 解析起始锚点：YYYY-MM 表示该月起（即下月 1 日之前），YYYY-MM-DD 表示该日结束，否则按 ISO LocalDateTime 解释 */
     private static LocalDateTime parseFrom(String from) {
         if (from == null || from.isBlank()) {
             return null;
@@ -112,9 +113,12 @@ public class AlbumController {
             if (value.matches("\\d{4}-\\d{2}")) {
                 return YearMonth.parse(value).plusMonths(1).atDay(1).atStartOfDay();
             }
+            if (value.matches("\\d{4}-\\d{2}-\\d{2}")) {
+                return LocalDate.parse(value).plusDays(1).atStartOfDay();
+            }
             return LocalDateTime.parse(value);
         } catch (DateTimeParseException e) {
-            throw ApiException.badRequest("from 格式错误，应为 YYYY-MM 或 ISO 时间");
+            throw ApiException.badRequest("from 格式错误，应为 YYYY-MM、YYYY-MM-DD 或 ISO 时间");
         }
     }
 
@@ -124,10 +128,10 @@ public class AlbumController {
         return Map.of("images", byKind.getOrDefault("image", 0L), "videos", byKind.getOrDefault("video", 0L));
     }
 
-    /** 时间轴：按月条目数（倒序），供前端可拖动时间轴定位 */
+    /** 时间轴：按日条目数（倒序），供前端可拖动时间轴显示年月日并定位 */
     @GetMapping("/timeline")
     public Map<String, Object> timeline(@RequestParam(defaultValue = "all") String kind,
                                         @RequestParam(required = false) Long mountId) {
-        return Map.of("months", mediaItemRepository.countByMonth(kind, mountId));
+        return Map.of("days", mediaItemRepository.countByDay(kind, mountId));
     }
 }
