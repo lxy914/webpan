@@ -83,6 +83,33 @@ public class MediaItemRepository {
         return result;
     }
 
+    /** 时间轴的一个月分桶 */
+    public record MonthCount(String month, long count) {
+    }
+
+    /**
+     * 按月统计条目数（相册可拖动时间轴用），返回倒序月份。
+     * taken_at 以 epoch 毫秒存储，按本地时区取 YYYY-MM，与前端显示分组一致。
+     */
+    public List<MonthCount> countByMonth(String kind, Long mountId) {
+        StringBuilder sql = new StringBuilder(
+                "select strftime('%Y-%m', taken_at / 1000, 'unixepoch', 'localtime') as month, "
+                        + "count(*) as n from media_item where taken_at is not null");
+        Map<String, Object> params = new LinkedHashMap<>();
+        if (kind != null && !kind.isBlank() && !"all".equals(kind)) {
+            sql.append(" and kind = :kind");
+            params.put("kind", kind);
+        }
+        if (mountId != null) {
+            sql.append(" and mount_id = :mountId");
+            params.put("mountId", mountId);
+        }
+        sql.append(" group by month order by month desc");
+        return client.sql(sql.toString()).params(params)
+                .query((rs, n) -> new MonthCount(rs.getString("month"), rs.getLong("n")))
+                .list();
+    }
+
     /** 该挂载已索引的全部相对路径（诊断与测试用） */
     public List<String> findRelPaths(long mountId) {
         return client.sql("select rel_path from media_item where mount_id = :mountId")

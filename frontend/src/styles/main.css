@@ -328,6 +328,59 @@ a {
   margin-bottom: 12px;
 }
 
+/* ---------- 可拖动时间轴 ---------- */
+.album-rail {
+  position: fixed;
+  right: 8px;
+  top: 50%;
+  height: 58vh;
+  width: 28px;
+  transform: translateY(-50%);
+  display: flex;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: none;
+  z-index: 40;
+}
+
+.album-rail-line {
+  width: 3px;
+  height: 100%;
+  border-radius: 3px;
+  background: rgba(64, 81, 99, 0.22);
+}
+
+.album-rail-thumb {
+  position: absolute;
+  left: 50%;
+  width: 12px;
+  height: 26px;
+  border-radius: 6px;
+  background: rgba(64, 158, 255, 0.9);
+  box-shadow: 0 1px 4px rgba(31, 39, 51, 0.35);
+  transform: translate(-50%, -50%);
+  transition: top 0.08s linear;
+}
+
+.album-rail.dragging .album-rail-thumb {
+  transition: none;
+}
+
+.album-rail-bubble {
+  position: absolute;
+  right: 24px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.74);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 /* ---------- 查看器 ---------- */
 .viewer-overlay {
   position: fixed;

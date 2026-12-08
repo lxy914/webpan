@@ -123,4 +123,11 @@ public class AlbumController {
         Map<String, Long> byKind = mediaItemRepository.countByKind();
         return Map.of("images", byKind.getOrDefault("image", 0L), "videos", byKind.getOrDefault("video", 0L));
     }
+
+    /** 时间轴：按月条目数（倒序），供前端可拖动时间轴定位 */
+    @GetMapping("/timeline")
+    public Map<String, Object> timeline(@RequestParam(defaultValue = "all") String kind,
+                                        @RequestParam(required = false) Long mountId) {
+        return Map.of("months", mediaItemRepository.countByMonth(kind, mountId));
+    }
 }

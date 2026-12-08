@@ -160,6 +160,19 @@
       >
         已经到底了
       </div>
+
+      <!-- 可拖动时间轴：按住上下拖动快速定位到某个月 -->
+      <div
+        v-if="timeline.length > 1"
+        class="album-rail"
+        :class="{ dragging: railDragging }"
+        @pointerdown="startRailDrag"
+      >
+        <div class="album-rail-line"></div>
+        <div class="album-rail-thumb" :style="{ top: railPercent + '%' }">
+          <span v-if="railDragging" class="album-rail-bubble">{{ railLabel }}</span>
+        </div>
+      </div>
     </div>
 
     <MediaViewer
@@ -203,6 +216,13 @@ const loadingNewer = ref(false)
 const hasNewer = ref(false)
 const stats = ref(null)
 const mounts = ref([])
+const timeline = ref([])
+const railDragging = ref(false)
+const railPercent = ref(0)
+const railLabel = ref('')
+let railIndex = 0
+let railEl = null
+let railSyncAt = 0
 let pollTimer = null
 let wasScanning = false
 
@@ -317,6 +337,30 @@ async function loadStats() {
   }
 }
 
+async function loadTimeline() {
+  try {
+    const res = await api.get('/album/timeline', {
+      params: { kind: kind.value, mountId: mountFilter.value || undefined }
+    })
+    timeline.value = res.data.months || []
+    if (!railDragging.value) syncRailToStart()
+  } catch (e) {
+    // 忽略
+  }
+}
+
+/** 把手位置对齐当前锚点月份（无锚点时=最新） */
+function syncRailToStart() {
+  if (timeline.value.length === 0) {
+    railPercent.value = 0
+    return
+  }
+  const month = startFrom.value?.from?.slice(0, 7)
+  const index = month ? timeline.value.findIndex((entry) => entry.month === month) : 0
+  railIndex = index >= 0 ? index : 0
+  railPercent.value = railPercentForIndex(railIndex)
+}
+
 async function loadMounts() {
   try {
     const res = await api.get('/mounts')
@@ -354,6 +398,7 @@ function refresh() {
   hasNewer.value = !!startFrom.value
   loadMore()
   loadStats()
+  loadTimeline()
 }
 
 watch(kind, refresh)
@@ -371,6 +416,84 @@ function backToLatest() {
   startFrom.value = null
   clearSavedPosition()
   refresh()
+}
+
+// ---------- 可拖动时间轴 ----------
+function monthText(month) {
+  const [y, m] = month.split('-')
+  return `${y}年${Number(m)}月`
+}
+
+function railPercentForIndex(index) {
+  const n = timeline.value.length
+  if (n <= 1) return 0
+  return (index / (n - 1)) * 100
+}
+
+function updateRailFromEvent(event) {
+  if (!railEl) return
+  const rect = railEl.getBoundingClientRect()
+  const percent = Math.min(100, Math.max(0, ((event.clientY - rect.top) / rect.height) * 100))
+  railPercent.value = percent
+  const n = timeline.value.length
+  railIndex = n <= 1 ? 0 : Math.min(n - 1, Math.max(0, Math.round((percent / 100) * (n - 1))))
+  const entry = timeline.value[railIndex]
+  railLabel.value = entry ? `${monthText(entry.month)} · ${entry.count} 张` : ''
+}
+
+function startRailDrag(event) {
+  if (timeline.value.length === 0) return
+  railEl = event.currentTarget
+  railDragging.value = true
+  event.preventDefault()
+  updateRailFromEvent(event)
+  window.addEventListener('pointermove', onRailMove)
+  window.addEventListener('pointerup', endRailDrag, { once: true })
+}
+
+function onRailMove(event) {
+  if (railDragging.value) updateRailFromEvent(event)
+}
+
+function endRailDrag() {
+  window.removeEventListener('pointermove', onRailMove)
+  if (!railDragging.value) return
+  railDragging.value = false
+  const entry = timeline.value[railIndex]
+  if (!entry) return
+  // 拖到最顶部 = 回到最新
+  if (railIndex === 0) {
+    if (startFrom.value) backToLatest()
+    return
+  }
+  jumpToMonth(entry.month)
+}
+
+/** 滚动时把手跟随视口顶部所在月份（节流，拖动中不覆盖） */
+function syncRailFromViewport() {
+  if (railDragging.value || timeline.value.length === 0) return
+  const sections = document.querySelectorAll('.album-group')
+  const anchor = 150
+  let key = null
+  for (const section of sections) {
+    if (section.getBoundingClientRect().bottom > anchor) {
+      key = section.id.startsWith('album-group-') ? section.id.substring(12) : null
+      break
+    }
+  }
+  if (!key) return
+  const index = timeline.value.findIndex((entry) => entry.month === key.slice(0, 7))
+  if (index >= 0 && index !== railIndex) {
+    railIndex = index
+    railPercent.value = railPercentForIndex(index)
+  }
+}
+
+function scheduleRailSync() {
+  const now = Date.now()
+  if (now - railSyncAt < 200) return
+  railSyncAt = now
+  requestAnimationFrame(syncRailFromViewport)
 }
 
 function onCellSizeChange(value) {
@@ -497,6 +620,7 @@ function onScroll() {
   if (el.scrollTop + window.innerHeight >= el.scrollHeight - 800) {
     loadMore()
   }
+  scheduleRailSync()
 }
 
 onMounted(() => {
