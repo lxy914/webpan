@@ -42,7 +42,7 @@
 
 | 层 | 技术 |
 |---|---|
-| 后端 | Java 21 · Spring Boot 4.2（Spring Framework 7 · Spring JDBC / JdbcClient） |
+| 后端 | Java 25 · Spring Boot 4.2（Spring Framework 7 · Spring JDBC / JdbcClient） |
 | 数据库 | SQLite（Hikari pool=4 · WAL · schema.sql 建表，无 ORM） |
 | 前端 | Vue 3 · Element Plus · Vite 6 · vue-router · axios · qrcode |
 | 媒体 | metadata-extractor（EXIF）· TwelveMonkeys imageio-webp · ffmpeg（可选） |
@@ -51,7 +51,7 @@
 
 ### 前置要求
 
-- JDK 21+
+- JDK 25+（pom 以 Java 25 编译，生成的 jar 也需要 JDK 25+ 运行）
 - Node.js 20+（构建前端）
 - ffmpeg（可选，用于视频封面 / HEIC 缩略图）
 
@@ -199,9 +199,6 @@ mvn test
 
 # 完整打包（前端需已构建到 src/main/resources/static）
 mvn -DskipTests package
-
-# 可选：由 Maven 调用 frontend-maven-plugin 构建前端（首次需下载 Node）
-mvn -Pfrontend clean package
 ```
 
 ### GraalVM Native Image（可选）
