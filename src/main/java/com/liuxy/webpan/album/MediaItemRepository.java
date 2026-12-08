@@ -94,7 +94,7 @@ public class MediaItemRepository {
      * 用最小投影而非实体：避免一次比对把整目录实体都读出来。
      */
     public List<MediaIndexRow> findInDir(long mountId, String parentPath) {
-        return client.sql("select id, name, file_size, file_modified, taken_at from media_item "
+        return client.sql("select id, name, file_size, file_modified, taken_at, taken_source from media_item "
                         + "where mount_id = :mountId and parent_path = :parentPath")
                 .param("mountId", mountId).param("parentPath", parentPath)
                 .query((rs, n) -> new MediaIndexRow(
@@ -102,7 +102,8 @@ public class MediaItemRepository {
                         rs.getString("name"),
                         rs.getLong("file_size"),
                         SqlTime.getNullable(rs, "file_modified"),
-                        SqlTime.getNullable(rs, "taken_at")))
+                        SqlTime.getNullable(rs, "taken_at"),
+                        rs.getString("taken_source")))
                 .list();
     }
 

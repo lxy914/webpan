@@ -404,7 +404,8 @@ public class MediaScanner {
             boolean changed = old == null
                     || old.fileSize() != f.size()
                     || !Objects.equals(old.fileModified(), f.modified())
-                    || old.takenAt() == null;
+                    || old.takenAt() == null
+                    || upgradeFromFileName(old, f);
             if (old != null && !changed) {
                 ctx.processed++;
                 continue;   // 未变更：什么都不做
@@ -462,6 +463,16 @@ public class MediaScanner {
                 dirStateRepository.touch(snap.id(), dirModified, entries, childDirs, checkedAt);
             }
         });
+    }
+
+    /**
+     * 旧版本以 mtime 兜底的行，如果文件名里能解析出日期则重算一次，
+     * 让新增的“文件名日期”规则对存量条目自动生效；升级后 source 不再是 mtime，不会反复触发。
+     * 解析是纯字符串操作，命中才会重读元数据。
+     */
+    private static boolean upgradeFromFileName(MediaIndexRow old, FsMedia f) {
+        return "mtime".equals(old.takenSource())
+                && MediaMetadataReader.parseFileNameDate(f.name()) != null;
     }
 
     /** 指纹表中剩余的目录 = 本轮没有访问到 = 已被删除（或改名为隐藏目录） */

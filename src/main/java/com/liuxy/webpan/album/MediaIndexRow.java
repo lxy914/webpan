@@ -10,7 +10,8 @@ import java.time.LocalDateTime;
  * @param fileSize     入库时的文件大小
  * @param fileModified 入库时的文件修改时间（毫秒精度）
  * @param takenAt      拍摄时间，历史遗留行可能为空需要补读元数据
+ * @param takenSource  日期来源（exif / video / filename / mtime），用于判断文件名日期是否需要升级
  */
 public record MediaIndexRow(Long id, String name, long fileSize,
-                            LocalDateTime fileModified, LocalDateTime takenAt) {
+                            LocalDateTime fileModified, LocalDateTime takenAt, String takenSource) {
 }

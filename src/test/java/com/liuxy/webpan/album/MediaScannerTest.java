@@ -298,6 +298,27 @@ class MediaScannerTest {
                 .containsExactlyInAnyOrder("/", "/2024", "/deep", "/deep/2024");
     }
 
+    /** 旧版本以 mtime 兜底的行，文件名带日期时应在下一轮扫描自动升级，不需要清库重建 */
+    @Test
+    void upgradesMtimeRowsWhenFileNameHasDate() throws Exception {
+        Path file = write("2024/IMG_20240102_030405.jpg");
+        LocalDateTime mtime = LocalDateTime.ofInstant(Files.getLastModifiedTime(file).toInstant(),
+                java.time.ZoneId.systemDefault()).truncatedTo(java.time.temporal.ChronoUnit.MILLIS);
+        MediaItem legacy = oldRow("/2024/IMG_20240102_030405.jpg", "IMG_20240102_030405.jpg", 6, mtime);
+        legacy.setParentPath("/2024");
+        mediaItemRepository.save(legacy);
+
+        scan();
+
+        List<MediaIndexRow> rows = mediaItemRepository.findInDir(mountId, "/2024");
+        assertThat(rows).hasSize(1);
+        assertThat(rows.get(0).takenSource()).as("文件名日期应取代 mtime 兜底").isEqualTo("filename");
+        assertThat(rows.get(0).takenAt()).isEqualTo(LocalDateTime.of(2024, 1, 2, 3, 4, 5));
+
+        scan();
+        assertThat(scanner.status(mountId).updated()).as("升级后不应反复重算").isZero();
+    }
+
     private DirSnapshot snapshot(String relDir) {
         return dirStateRepository.findSnapshots(mountId).stream()
                 .filter(d -> relDir.equals(d.relPath())).findFirst().orElse(null);
