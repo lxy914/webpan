@@ -158,6 +158,24 @@
                 </plugins>
             </build>
         </profile>
+        <!--
+            GraalVM native image (optional): mvn -Pnative -DskipTests native:compile
+            Produces target/webpan (Windows: target/webpan.exe).
+            Requires GraalVM / Liberica NIK 25 + native-image; on Windows additionally
+            Visual Studio Build Tools + Windows SDK, run from an "x64 Native Tools" prompt.
+            The version and AOT executions are managed by spring-boot-starter-parent.
+        -->
+        <profile>
+            <id>native</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.graalvm.buildtools</groupId>
+                        <artifactId>native-maven-plugin</artifactId>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
     </profiles>
 
 </project>

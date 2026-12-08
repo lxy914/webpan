@@ -204,6 +204,20 @@ mvn -DskipTests package
 mvn -Pfrontend clean package
 ```
 
+### GraalVM Native Image（可选）
+
+Spring Boot 4.2 的 native image 需要 **GraalVM / Liberica NIK 25**；Windows 另需 Visual Studio Build Tools 与 Windows SDK，
+并在 **x64 Native Tools Command Prompt** 中执行（Windows 命令行长度限制）。
+
+```bash
+# 前端先构建到 src/main/resources/static
+mvn -Pnative -DskipTests native:compile
+# 产物：target/webpan（Windows 为 target/webpan.exe）
+```
+
+插件版本与 AOT 处理由 `spring-boot-starter-parent` 的 `native` profile 管理（`sqlite-jdbc` 自带 native-image 支持）。
+`mvn -Pnative spring-boot:process-aot` 已在本机验证通过；最终编译需要上述 GraalVM 25 工具链。
+
 ## 说明与限制
 
 - 挂载目录之间不允许相互嵌套；挂载路径默认不可重命名 / 移动 / 删除。
