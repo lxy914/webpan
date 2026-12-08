@@ -102,7 +102,7 @@ public class AuthController {
     private boolean passwordMatches(String input) {
         return MessageDigest.isEqual(
                 (input == null ? "" : input).getBytes(StandardCharsets.UTF_8),
-                props.authPassword().getBytes(StandardCharsets.UTF_8));
+                props.auth().password().getBytes(StandardCharsets.UTF_8));
     }
 
     private static String clientKey(HttpServletRequest request) {

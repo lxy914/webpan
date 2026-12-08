@@ -9,7 +9,8 @@ import java.nio.file.Path;
 public record WebpanProperties(
         /* 默认 ~/.webpan，见紧凑构造器兜底 */
         @DefaultValue("") String dataDir,
-        @DefaultValue("admin") String authPassword,
+        /* webpan.auth.* 嵌套组；嵌套 record 才能让点分键正确绑定 */
+        Auth auth,
         @DefaultValue("ffmpeg") String ffmpegPath,
         /* 启动时自动扫描从未扫描过的挂载 */
         @DefaultValue("true") boolean albumAutoScan,
@@ -36,19 +37,34 @@ public record WebpanProperties(
         /* 每个挂载最多注册的目录数（WatchService 每个目录一个 key） */
         @DefaultValue("20000") int albumWatchMaxDirs,
         /* 分块上传块大小（字节），默认 4MB */
-        @DefaultValue("4194304") long uploadChunkSize,
-        /* 登录失败多少次后锁定 */
-        @DefaultValue("5") int authMaxFailures,
-        /* 锁定时长（分钟） */
-        @DefaultValue("5") int authLockMinutes
+        @DefaultValue("4194304") long uploadChunkSize
 ) {
+
+    /** 认证组：配置文件使用 webpan.auth.password / max-failures / lock-minutes */
+    public record Auth(
+            @DefaultValue("admin") String password,
+            @DefaultValue("5") int maxFailures,
+            @DefaultValue("5") int lockMinutes) {
+
+        public Auth {
+            if (password == null || password.isBlank()) {
+                password = "admin";
+            }
+            if (maxFailures <= 0) {
+                maxFailures = 5;
+            }
+            if (lockMinutes <= 0) {
+                lockMinutes = 5;
+            }
+        }
+    }
 
     public WebpanProperties {
         if (dataDir == null || dataDir.isBlank()) {
             dataDir = Path.of(System.getProperty("user.home"), ".webpan").toString();
         }
-        if (authPassword == null || authPassword.isBlank()) {
-            authPassword = "admin";
+        if (auth == null) {
+            auth = new Auth("admin", 5, 5);
         }
         if (ffmpegPath == null) {
             ffmpegPath = "";
@@ -76,12 +92,6 @@ public record WebpanProperties(
         }
         if (uploadChunkSize < 1024 * 1024) {
             uploadChunkSize = 4 * 1024 * 1024;
-        }
-        if (authMaxFailures <= 0) {
-            authMaxFailures = 5;
-        }
-        if (authLockMinutes <= 0) {
-            authLockMinutes = 5;
         }
     }
 

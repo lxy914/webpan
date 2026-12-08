@@ -50,9 +50,9 @@ class AlbumWatcherTest {
     private AlbumWatcher watcher;
 
     private static WebpanProperties props(boolean enabled, int maxDirs) {
-        return new WebpanProperties("./target/watcher-unused", "admin", "ffmpeg",
+        return new WebpanProperties("./target/watcher-unused", new WebpanProperties.Auth("admin", 5, 5), "ffmpeg",
                 false, false, 600_000L, true, 720, 0, false, 30, 4, 0, enabled, maxDirs,
-                4_194_304L, 5, 5);
+                4_194_304L);
     }
 
     private Mount mount(long id) {

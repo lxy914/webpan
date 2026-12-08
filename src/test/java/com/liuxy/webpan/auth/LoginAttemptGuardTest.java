@@ -9,10 +9,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class LoginAttemptGuardTest {
 
-    /** authMaxFailures = 3, authLockMinutes = 5 */
+    /** auth.maxFailures = 3, auth.lockMinutes = 5 */
     private static WebpanProperties props() {
-        return new WebpanProperties("./data", "admin", "ffmpeg", true, true, 600_000L,
-                true, 720, 2000, true, 30, 4, 4096, true, 20000, 4_194_304L, 3, 5);
+        return new WebpanProperties("./data", new WebpanProperties.Auth("admin", 3, 5), "ffmpeg",
+                true, true, 600_000L, true, 720, 2000, true, 30, 4, 4096, true, 20000, 4_194_304L);
     }
 
     @Test

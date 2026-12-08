@@ -39,10 +39,11 @@ public class LoginAttemptGuard {
     }
 
     public void recordFailure(String key) {
+        WebpanProperties.Auth auth = props.auth();
         attempts.compute(key, (k, old) -> {
             int count = (old == null ? 0 : old.count()) + 1;
-            if (count >= props.authMaxFailures()) {
-                return new Attempt(0, LocalDateTime.now().plusMinutes(props.authLockMinutes()));
+            if (count >= auth.maxFailures()) {
+                return new Attempt(0, LocalDateTime.now().plusMinutes(auth.lockMinutes()));
             }
             return new Attempt(count, null);
         });
