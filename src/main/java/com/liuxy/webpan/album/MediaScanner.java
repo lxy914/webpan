@@ -347,8 +347,7 @@ public class MediaScanner {
             ctx.dirsSkipped++;
         } else {
             try {
-                diffAndWrite(ctx, relDir, media);
-                writeDirState(ctx, relDir, snap, dirModified, entries, childDirs);
+                diffAndWrite(ctx, relDir, media, snap, dirModified, entries, childDirs);
                 ctx.dirsScanned++;
             } catch (Exception e) {
                 // 单个目录失败不影响其余目录；指纹未更新，下一轮会重试
@@ -366,10 +365,13 @@ public class MediaScanner {
     }
 
     /**
-     * 比对该目录内的媒体文件：新增 insert / 变更 update / 缺失 delete，全部在一个事务内。
+     * 比对该目录内的媒体文件：新增 insert / 变更 update / 缺失 delete，
+     * 并与目录指纹在同一事务内提交——中途崩溃不会留下"指纹已更新但条目缺失"的漏洞，
+     * 同时一个目录只抢一次 SQLite 写锁（事件风暴时锁竞争的主要来源）。
      * 同一 rel_path 出现多行时保留 id 最大的一行（旧版本未建成唯一索引留下的重复行，自愈）。
      */
-    private void diffAndWrite(Ctx ctx, String relDir, List<FsMedia> media) {
+    private void diffAndWrite(Ctx ctx, String relDir, List<FsMedia> media, DirSnapshot snap,
+                              LocalDateTime dirModified, int entries, int childDirs) {
         Map<String, MediaIndexRow> existing = new HashMap<>();
         List<Long> dupIds = List.of();
         // 注意：即使目录已无媒体文件也要载入数据库行，否则残留行永远不会被删除
@@ -445,17 +447,8 @@ public class MediaScanner {
             if (!inserts.isEmpty()) {
                 mediaItemRepository.saveAll(inserts);
             }
-        });
-    }
-
-    /**
-     * 写目录指纹。必须与媒体行的增删改同事务，否则中途崩溃会留下"指纹已更新但条目缺失"的漏洞。
-     * 本方法在 diffAndWrite 之后、同一轮扫描内被调用，此处单独开事务窗口极小。
-     */
-    private void writeDirState(Ctx ctx, String relDir, DirSnapshot snap, LocalDateTime dirModified,
-                               int entries, int childDirs) {
-        LocalDateTime checkedAt = ctx.now;
-        txTemplate.executeWithoutResult(status -> {
+            // 目录指纹与媒体行同事务：一个目录只提交一次，减少写锁竞争窗口
+            LocalDateTime checkedAt = ctx.now;
             if (snap == null) {
                 MediaDirState state = new MediaDirState();
                 state.setMountId(ctx.mountId);

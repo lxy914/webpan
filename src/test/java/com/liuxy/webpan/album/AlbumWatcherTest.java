@@ -107,7 +107,9 @@ class AlbumWatcherTest {
         awaitWatching(7L, dir);
         Files.write(dir.resolve("later.jpg"), new byte[]{1, 2, 3});
 
-        verify(scanner, after(6000).times(1)).syncWatchedDir(7L, "/shot");
+        // 子目录变化的事件也会上冒到父目录（根目录收到 ENTRY_MODIFY(shot)），
+        // 祖先合并后实际提交的是 "/"（递归覆盖整棵树），因此只断言同挂载的一次同步
+        verify(scanner, after(6000).times(1)).syncWatchedDir(eq(7L), anyString());
     }
 
     /** 一次拷入大量文件只触发该目录的一次重新比对 */
@@ -121,7 +123,8 @@ class AlbumWatcherTest {
             Files.write(dir.resolve("f" + i + ".jpg"), new byte[]{1, 2, 3});
         }
 
-        verify(scanner, after(6000).times(1)).syncWatchedDir(8L, "/burst");
+        // 合并后同挂载只提交一次（可能是 "/" 或 "/burst"，取决于哪个 key 先变脏）
+        verify(scanner, after(6000).times(1)).syncWatchedDir(eq(8L), anyString());
         assertThat(Files.list(dir).count()).isGreaterThan(40);
     }
 
@@ -161,6 +164,32 @@ class AlbumWatcherTest {
 
         verify(scanner, after(1500).never()).syncWatchedDir(anyLong(), anyString());
         verify(mountRepository, never()).findAll();
+    }
+
+    /** 事件风暴下父子目录同时变脏时只同步最上层，避免同一次变更被重复写库（SQLite 锁竞争） */
+    @Test
+    void mergesChildDirectoriesIntoAncestor() {
+        List<AlbumWatcher.Watched> merged = AlbumWatcher.mergeAncestors(List.of(
+                new AlbumWatcher.Watched(1, "/a/b"),
+                new AlbumWatcher.Watched(1, "/a"),
+                new AlbumWatcher.Watched(1, "/a/b/c"),
+                new AlbumWatcher.Watched(1, "/ab"),
+                new AlbumWatcher.Watched(2, "/a"),
+                new AlbumWatcher.Watched(2, "/a/b")));
+        assertThat(merged).containsExactlyInAnyOrder(
+                new AlbumWatcher.Watched(1, "/a"),
+                new AlbumWatcher.Watched(1, "/ab"),
+                new AlbumWatcher.Watched(2, "/a"));
+    }
+
+    /** 根目录变脏时，同挂载下的整棵树合并为一次同步 */
+    @Test
+    void mergesEverythingUnderRoot() {
+        List<AlbumWatcher.Watched> merged = AlbumWatcher.mergeAncestors(List.of(
+                new AlbumWatcher.Watched(3, "/x"),
+                new AlbumWatcher.Watched(3, "/y/z"),
+                new AlbumWatcher.Watched(3, "/")));
+        assertThat(merged).containsExactly(new AlbumWatcher.Watched(3, "/"));
     }
 
     @AfterEach

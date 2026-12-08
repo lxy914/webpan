@@ -20,7 +20,9 @@ import java.nio.file.WatchEvent;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -83,7 +85,7 @@ public class AlbumWatcher {
         this.props = props;
     }
 
-    private record Watched(long mountId, String relDir) {
+    record Watched(long mountId, String relDir) {
     }
 
     @EventListener(ApplicationReadyEvent.class)
@@ -316,13 +318,51 @@ public class AlbumWatcher {
         List<Watched> batch = new ArrayList<>(dirty);
         dirty.clear();
         firstDirtyAt = 0;
-        for (Watched w : batch) {
+        for (Watched w : mergeAncestors(batch)) {
             try {
                 scanner.syncWatchedDir(w.mountId(), w.relDir());
             } catch (RuntimeException e) {
                 log.debug("提交目录同步失败: {}", w);
             }
         }
+    }
+
+    /**
+     * 同一挂载下互为祖先/后代的目录只保留最上层：syncWatchedDir 本身会递归比对整棵子树，
+     * 逐个提交子目录会让同一次变更被重复写库 N 次（批量拷入整棵相册树时可达数百个），
+     * 这是 SQLite 写锁竞争的主要来源。
+     */
+    static List<Watched> mergeAncestors(List<Watched> dirs) {
+        Map<Long, List<String>> byMount = new LinkedHashMap<>();
+        for (Watched w : dirs) {
+            byMount.computeIfAbsent(w.mountId(), k -> new ArrayList<>()).add(w.relDir());
+        }
+        List<Watched> merged = new ArrayList<>(byMount.size());
+        for (Map.Entry<Long, List<String>> e : byMount.entrySet()) {
+            List<String> paths = e.getValue();
+            paths.sort(Comparator.comparingInt(String::length));
+            List<String> kept = new ArrayList<>(paths.size());
+            for (String path : paths) {
+                boolean covered = false;
+                for (String ancestor : kept) {
+                    if (isAncestor(ancestor, path)) {
+                        covered = true;
+                        break;
+                    }
+                }
+                if (!covered) {
+                    kept.add(path);
+                }
+            }
+            for (String path : kept) {
+                merged.add(new Watched(e.getKey(), path));
+            }
+        }
+        return merged;
+    }
+
+    private static boolean isAncestor(String ancestor, String path) {
+        return "/".equals(ancestor) || path.equals(ancestor) || path.startsWith(ancestor + "/");
     }
 
     private static String parentRel(String relDir) {
