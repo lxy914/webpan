@@ -138,8 +138,9 @@ webpan/
 │       └── views/                # 登录、文件、相册、挂载、分享、回收站
 ├── src/main/java/com/liuxy/webpan/
 │   ├── album/                    # 相册扫描、媒体索引、目录指纹、定时任务
-│   ├── auth/                     # 登录与失败限流
-│   ├── config/                   # WebpanProperties
+│   ├── auth/                     # 登录与失败限流、Bearer 令牌
+│   ├── common/                   # 异常、全局错误处理、SqlTime（epoch 毫秒时间转换）
+│   ├── config/                   # 属性、拦截器注册、schema 启动升级、SQLite 运行回报
 │   ├── fs/                       # 文件服务、虚拟路径、内容响应
 │   ├── media/                    # 缩略图生成
 │   ├── mount/                    # 挂载管理
@@ -192,7 +193,8 @@ curl -X POST http://<server>:8080/api/auth/token \
 ## 构建与测试
 
 ```bash
-# 后端单元测试（路径解析、登录限流、媒体类型）
+# 后端单元测试（虚拟路径、登录限流、令牌哈希、媒体类型、扫描器增量/迁移、
+# 目录监听、缩略图生成与缓存清理、上下文启动）
 mvn test
 
 # 完整打包（前端需已构建到 src/main/resources/static）
