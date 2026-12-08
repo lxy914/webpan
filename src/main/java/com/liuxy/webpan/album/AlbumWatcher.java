@@ -11,14 +11,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
-import java.nio.file.ClosedWatchServiceException;
-import java.nio.file.DirectoryStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardWatchEventKinds;
-import java.nio.file.WatchEvent;
-import java.nio.file.WatchKey;
-import java.nio.file.WatchService;
+import java.nio.file.*;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -95,7 +88,7 @@ public class AlbumWatcher {
             return;
         }
         try {
-            service = java.nio.file.FileSystems.getDefault().newWatchService();
+            service = FileSystems.getDefault().newWatchService();
         } catch (IOException | UnsupportedOperationException | Error e) {
             log.warn("无法初始化目录监听（当前文件系统不支持）: {}", e.toString());
             return;
@@ -225,7 +218,7 @@ public class AlbumWatcher {
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(dir)) {
             for (Path p : ds) {
                 try {
-                    if (Files.isDirectory(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)
                             && !MediaScanner.isSkippedDir(p.getFileName().toString())) {
                         subDirs.add(p);
                     }
