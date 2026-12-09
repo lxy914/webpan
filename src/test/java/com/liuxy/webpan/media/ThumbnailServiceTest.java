@@ -87,7 +87,7 @@ class ThumbnailServiceTest {
         assertThat(medium).isNotEqualTo(small);
         BufferedImage image = ImageIO.read(medium.toFile());
         assertThat(image.getWidth()).isEqualTo(400);
-        assertThat(image.getHeight()).as("降采样解码后比例仍需正确").isBetween(297, 303);
+        assertThat(image.getHeight()).as("缩放后比例仍需正确").isBetween(297, 303);
 
         Path large = thumbnails.thumbnail(vp, 1600);
         assertThat(ImageIO.read(large.toFile()).getWidth()).as("源图不足时不放大").isEqualTo(1200);
@@ -127,20 +127,6 @@ class ThumbnailServiceTest {
         writeJpeg("later.jpg", 600, 600);
         // 同名但内容/大小已变，属于新版本：应正常生成，不受旧标记影响
         assertThat(Files.size(thumbnails.thumbnail(vp, 400))).isPositive();
-    }
-
-    @Test
-    void knownOrientationIsUsedInsteadOfReParsingExif() throws Exception {
-        // ImageIO 写出的 JPEG 不带 EXIF 方向，因此输出发生旋转只能来自传入的 knownOrientation
-        writeJpeg("rot1.jpg", 600, 400);
-        writeJpeg("rot6.jpg", 600, 400);
-
-        BufferedImage straight = ImageIO.read(thumbnails.thumbnail(virtualRoot + "/rot1.jpg", 400, 1).toFile());
-        assertThat(straight.getWidth()).isEqualTo(400);
-        assertThat(straight.getHeight()).isLessThan(straight.getWidth());
-
-        BufferedImage turned = ImageIO.read(thumbnails.thumbnail(virtualRoot + "/rot6.jpg", 400, 6).toFile());
-        assertThat(turned.getHeight()).as("orientation=6 输出竖图").isGreaterThan(turned.getWidth());
     }
 
     private List<Path> markers() throws IOException {

@@ -1,10 +1,8 @@
 package com.liuxy.webpan;
 
-import com.liuxy.webpan.config.ImageIoRuntimeHints;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.ApplicationContextInitializer;
-import org.springframework.context.annotation.ImportRuntimeHints;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
 import java.io.IOException;
@@ -14,7 +12,6 @@ import java.nio.file.Path;
 
 @SpringBootApplication
 @EnableScheduling
-@ImportRuntimeHints(ImageIoRuntimeHints.class)
 public class WebpanApplication {
 
     public static void main(String[] args) {

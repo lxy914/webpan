@@ -531,7 +531,7 @@ public class MediaScanner {
         for (PregenTask t : tasks) {
             thumbnailExecutor.submit(() -> {
                 try {
-                    thumbnailService.thumbnail(t.virtualPath(), 400, t.orientation());
+                    thumbnailService.thumbnail(t.virtualPath(), 400);
                 } catch (Exception ignored) {
                     // 某些文件无法生成缩略图（格式不支持等），跳过；按需请求时会再试
                 }
@@ -600,8 +600,8 @@ public class MediaScanner {
     private record FsMedia(Path path, String name, String kind, long size, LocalDateTime modified) {
     }
 
-    /** 待预生成缩略图的条目（虚拟路径 + 排序用的拍摄时间 + 已解析的 EXIF 方向） */
-    private record PregenTask(String virtualPath, LocalDateTime mtime, Integer orientation) {
+    /** 待预生成缩略图的条目（虚拟路径 + 排序用的拍摄时间） */
+    private record PregenTask(String virtualPath, LocalDateTime mtime) {
     }
 
     /** 一轮扫描的上下文与计数器 */
@@ -643,7 +643,7 @@ public class MediaScanner {
                 return;
             }
             LocalDateTime mtime = meta.takenAt() != null ? meta.takenAt() : f.modified();
-            pregen.offer(new PregenTask(virtualRoot + childRel(relDir, f.name()), mtime, meta.orientation()));
+            pregen.offer(new PregenTask(virtualRoot + childRel(relDir, f.name()), mtime));
             while (pregen.size() > pregenLimit) {
                 pregen.poll();   // 丢弃最旧的，保留时间线首屏附近的新内容
             }

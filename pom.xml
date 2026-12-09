@@ -36,17 +36,11 @@
             <artifactId>sqlite-jdbc</artifactId>
             <scope>runtime</scope>
         </dependency>
-        <!-- 图片/视频 EXIF 与媒体元数据解析 -->
+        <!-- 图片/视频 EXIF 与媒体元数据解析（扫描阶段读取拍摄时间/尺寸） -->
         <dependency>
             <groupId>com.drewnoakes</groupId>
             <artifactId>metadata-extractor</artifactId>
             <version>2.19.0</version>
-        </dependency>
-        <!-- WebP 图片解码（JDK 自带 ImageIO 不支持 WebP，微信/QQ 导出的图片常见） -->
-        <dependency>
-            <groupId>com.twelvemonkeys.imageio</groupId>
-            <artifactId>imageio-webp</artifactId>
-            <version>3.12.0</version>
         </dependency>
         <dependency>
             <groupId>org.projectlombok</groupId>

@@ -23,7 +23,7 @@
 - 目录监听（WatchService）：外部拷入 / 删除 / 改名的照片不等定时轮次就进相册；网络盘收不到事件时自动退回定时扫描
 - 就地覆盖同名文件不会更新目录 mtime，因此由目录监听、周期性全量核对（默认 12 小时）或挂载页的“全量重扫”兜底
 - 缩略图按需生成 + 扫描后预生成（按拍摄时间取最新 N 项，有界队列 + 并发限流）
-- 缩略图宽度归一到固定档位，解码失败有负缓存，大图按降采样解码（详见“说明与限制”）
+- 缩略图宽度归一到固定档位，解码失败有负缓存，图片与视频统一由 ffmpeg 生成（详见“说明与限制”）
 - 查看器支持视频/音频倍速、视频连播、同名 .srt/.vtt 字幕、播放进度跨设备同步、文件详情、"打开所在目录"
 
 ### 分享
@@ -45,7 +45,7 @@
 | 后端 | Java 25 · Spring Boot 4.2（Spring Framework 7 · Spring JDBC / JdbcClient） |
 | 数据库 | SQLite（Hikari pool=4 · WAL · schema.sql 建表，无 ORM） |
 | 前端 | Vue 3 · Element Plus · Vite 6 · vue-router · axios · qrcode |
-| 媒体 | metadata-extractor（EXIF）· TwelveMonkeys imageio-webp · ffmpeg（可选） |
+| 媒体 | metadata-extractor（EXIF）· ffmpeg（缩略图生成，必需） |
 
 ## 快速开始
 
@@ -53,7 +53,7 @@
 
 - JDK 25+（pom 以 Java 25 编译，生成的 jar 也需要 JDK 25+ 运行）
 - Node.js 20+（构建前端）
-- ffmpeg（可选，用于视频封面 / HEIC 缩略图）
+- ffmpeg（必需，用于生成所有缩略图：图片缩放与视频封面；未安装则缩略图不可用）
 
 ### 本地运行
 
@@ -109,7 +109,7 @@ Windows 下可用 `Start-Process -WindowStyle Hidden` 启动，或使用 WinSW /
 | `webpan.auth.password` | `admin` | 登录密码（**部署前必须修改**） |
 | `webpan.auth.max-failures` | `5` | 连续登录失败多少次后锁定 |
 | `webpan.auth.lock-minutes` | `5` | 锁定时长（分钟） |
-| `webpan.ffmpeg-path` | `ffmpeg` | ffmpeg 可执行文件路径，留空禁用 |
+| `webpan.ffmpeg-path` | `ffmpeg` | ffmpeg 可执行文件路径；留空或不可用时缩略图不可用 |
 | `webpan.album-auto-scan` | `true` | 启动时扫描未扫描过的挂载 |
 | `webpan.album-periodic-scan` | `true` | 定时增量扫描 |
 | `webpan.album-scan-interval-ms` | `600000` | 定时扫描间隔（毫秒，最小 60000） |
@@ -231,14 +231,15 @@ mvn -Pnative -DskipTests native:compile
   `webpan.thumbnail-cache-max-mb`（默认 4096MB）时按**哈希前缀目录**整桶淘汰最旧的一批（降到上限的 90%），
   顺带删掉超过 30 天的失败标记与超过 60 分钟的残留临时文件。按桶而不是按文件淘汰，是为了让清理
   本身的内存开销只取决于目录桶数（≤256），而不是照片数量；被删的缩略图下次访问时重新生成。
-- 扫描时读到的 EXIF 方向存在 `media_item.orientation`，预生成缩略图直接复用，不再二次解析 EXIF。
+- 缩略图统一由 ffmpeg 生成：视频在 1 秒处抽帧（失败则取第一帧），图片直接解码缩放；EXIF 方向由 ffmpeg
+  自动转正（autorotate），扫描时读到的方向仍存档在 `media_item.orientation`。
 - 缩略图宽度会归一到 `128 / 240 / 400 / 800 / 1200 / 1600` 六个档位：`?w=96` 与 `?w=128`
   共用同一份缓存，不会出现“每个页面各存一份、各解一次码”。相册网格与扫描预生成统一用 400。
 - 解码失败的条目会在 `~/.webpan/thumbnails` 下写 `.fail` 标记，**6 小时**内不再重试。
   否则一个损坏文件或无解码器的 HEIC 会在每次请求时重新走一遍最长 40 秒的 ffmpeg 超时。
   标记只在“确实尝试过解码并失败”时写入（挂载离线、ffmpeg 未安装不算），过期后自动重试一次。
-- 图片按整数倍降采样解码（JPEG 的 DCT 缩放）：真实相册抽样中，单张峰值位图从 61MB 降到 1MB，
-  `thumbnail-concurrency=4` 并发时不会因几张超大照片就把堆打满。
+- 图片解码在 ffmpeg 子进程中进行，JVM 堆内存不随图片尺寸增长；`thumbnail-concurrency=4`
+  限制的是同时运行的 ffmpeg 进程数，几张超大照片也不会把堆打满。
 - 扫描以目录为单位决策，依赖“目录内新增/删除/改名会更新目录自身 mtime”这一文件系统语义；
   **就地覆盖同名文件**靠目录监听（本地磁盘会收到 `ENTRY_MODIFY`）或周期性全量核对发现。FAT/exFAT 的时间粒度为 2 秒，
   因此刚被改过的目录（默认 20 分钟内）不会走指纹短路，避免同一时间单位内的变更被永久漏掉。若挂载在不能可靠更新

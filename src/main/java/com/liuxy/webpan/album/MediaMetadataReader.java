@@ -47,7 +47,7 @@ public class MediaMetadataReader {
     /** 微信导出的文件名：mmexport1704150245000.jpg，数字是 epoch 毫秒 */
     private static final Pattern WECHAT_EXPORT = Pattern.compile("(?i)mmexport(\\d{13})");
 
-    /** orientation: EXIF 方向值 1-8，供缩略图旋转使用；takenAt 必有值 */
+    /** orientation: EXIF 方向值 1-8（仅存档；缩略图由 ffmpeg 自动转正）；takenAt 必有值 */
     public record Meta(LocalDateTime takenAt, String source, Integer width, Integer height,
                        Long durationMs, Integer orientation) {
     }
