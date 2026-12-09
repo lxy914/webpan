@@ -36,10 +36,12 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 缩略图服务：图片用 ImageIO 缩放（含 EXIF 方向校正），
- * 视频与 ImageIO 不支持的格式（HEIC/AVIF 等）用 ffmpeg 抽帧。
+ * 视频与 ImageIO 不支持的格式（HEIC/AVIF 等）用 ffmpeg 抽帧；
+ * GraalVM native image 不支持 AWT，ImageIO 不可用，图片也统一走 ffmpeg。
  * 生成结果按 路径+大小+修改时间+宽度档位 哈希缓存在数据目录。
  */
 @Service
@@ -62,6 +64,12 @@ public class ThumbnailService {
     private static final long FAILURE_TTL_MS = TimeUnit.HOURS.toMillis(6);
     /** JPEG 降采样倍率上限（DCT 格式的安全范围，也足够控制内存） */
     private static final int MAX_SUBSAMPLING = 16;
+    /**
+     * GraalVM native image 不支持 AWT：Toolkit.getDefaultToolkit() 被替换为不存在的存根，
+     * ImageIO 的静态初始化链会触达它，必然失败（NoSuchMethodError），故 native 下直接禁用。
+     */
+    private static final boolean NATIVE_IMAGE =
+            System.getProperty("org.graalvm.nativeimage.imagecode") != null;
 
     private final VirtualPathResolver resolver;
     private final WebpanProperties props;
@@ -69,14 +77,20 @@ public class ThumbnailService {
     /** 限制并发生成数量，避免大量照片首屏同时解码/抽帧打满 CPU */
     private final Semaphore generatePermits;
     private volatile Boolean ffmpegAvailable;
-    /** native image 下 ImageIO 可能整体不可用（类初始化失败）；一旦触发即固定回退 ffmpeg */
+    /** ImageIO 不可用时固定回退 ffmpeg */
     private volatile boolean imageIoBroken;
+    /** 并发首屏只打印一次告警 */
+    private final AtomicBoolean imageIoWarned = new AtomicBoolean();
 
     public ThumbnailService(VirtualPathResolver resolver, WebpanProperties props) throws IOException {
         this.resolver = resolver;
         this.props = props;
         this.cacheDir = props.thumbnailsPath();
         this.generatePermits = new Semaphore(Math.max(1, props.thumbnailConcurrency()));
+        this.imageIoBroken = NATIVE_IMAGE;
+        if (NATIVE_IMAGE) {
+            log.info("native image 不支持 AWT/ImageIO，图片缩略图使用 ffmpeg 生成");
+        }
         Files.createDirectories(cacheDir);
     }
 
@@ -222,8 +236,8 @@ public class ThumbnailService {
         if (!ffmpegAvailable()) {
             return attempted ? Result.FAILED : Result.UNAVAILABLE;
         }
-        // 视频尝试在 1 秒处抽帧，失败则取第一帧
-        return generateWithFfmpeg(file, out, width) ? Result.DONE : Result.FAILED;
+        // 视频尝试在 1 秒处抽帧，失败则取第一帧；图片直接解码（无需 seek）
+        return generateWithFfmpeg(file, out, width, "video".equals(kind)) ? Result.DONE : Result.FAILED;
     }
 
     private Result generateFromImage(Path file, Path out, int width, Integer knownOrientation) {
@@ -252,11 +266,11 @@ public class ThumbnailService {
                 reader.dispose();
             }
         } catch (LinkageError e) {
-            // native image 中 ImageIO/AWT 可能不可用：NoClassDefFoundError（类初始化已失败）、
-            // ExceptionInInitializerError、UnsatisfiedLinkError（缺本地库）都是 Error，
-            // catch(Exception) 接不住，不处理会直接穿透成 500。
+            // JVM 模式下的偶发 LinkageError（如本地库缺失）也在此兜底
             imageIoBroken = true;
-            log.warn("ImageIO 不可用，图片缩略图改走 ffmpeg: {}", e.toString());
+            if (imageIoWarned.compareAndSet(false, true)) {
+                log.warn("ImageIO 不可用，图片缩略图改走 ffmpeg: {}", e.toString());
+            }
             return Result.UNAVAILABLE;
         } catch (Exception e) {
             log.debug("图片缩略图生成失败: {} ({})", file, e.getMessage());
@@ -351,9 +365,10 @@ public class ThumbnailService {
         }
     }
 
-    private boolean generateWithFfmpeg(Path file, Path out, int width) {
-        // 视频尝试在 1 秒处抽帧，失败则取第一帧
-        return runFfmpeg(file, out, width, true) || runFfmpeg(file, out, width, false);
+    private boolean generateWithFfmpeg(Path file, Path out, int width, boolean isVideo) {
+        return isVideo
+                ? (runFfmpeg(file, out, width, true) || runFfmpeg(file, out, width, false))
+                : runFfmpeg(file, out, width, false);
     }
 
     private boolean runFfmpeg(Path file, Path out, int width, boolean seek) {
