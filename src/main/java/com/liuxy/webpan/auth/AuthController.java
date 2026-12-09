@@ -1,5 +1,6 @@
 package com.liuxy.webpan.auth;
 
+import com.liuxy.webpan.common.ApiException;
 import com.liuxy.webpan.config.WebpanProperties;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
@@ -69,21 +70,20 @@ public class AuthController {
 
     /** 用密码换取长期 Bearer 令牌，响应中的 token 明文只返回这一次 */
     @PostMapping("/token")
-    public ResponseEntity<?> issueToken(@RequestBody TokenRequest request, HttpServletRequest httpRequest) {
+    public TokenResponse issueToken(@RequestBody TokenRequest request, HttpServletRequest httpRequest) {
         String key = clientKey(httpRequest);
         if (attemptGuard.isLocked(key)) {
             long seconds = attemptGuard.remainingSeconds(key);
-            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
-                    .body(Map.of("message", "尝试次数过多，请 " + seconds + " 秒后再试"));
+            throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "尝试次数过多，请 " + seconds + " 秒后再试");
         }
         if (!passwordMatches(request.password())) {
             attemptGuard.recordFailure(key);
-            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("message", "密码错误"));
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "密码错误");
         }
         attemptGuard.recordSuccess(key);
         TokenService.CreatedToken created = tokenService.create(request.deviceName());
-        return ResponseEntity.ok(new TokenResponse(created.token(), created.info().id(),
-                created.info().name(), created.info().createdAt()));
+        return new TokenResponse(created.token(), created.info().id(),
+                created.info().name(), created.info().createdAt());
     }
 
     /** 当前账号下的令牌列表（不含明文） */
