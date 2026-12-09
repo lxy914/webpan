@@ -3,6 +3,7 @@ package com.liuxy.webpan.album;
 import com.liuxy.webpan.common.ApiException;
 import com.liuxy.webpan.mount.Mount;
 import com.liuxy.webpan.storage.VirtualPathResolver;
+import org.springframework.aot.hint.annotation.RegisterReflectionForBinding;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -20,9 +21,12 @@ import java.util.Map;
 
 /**
  * 相册时间线：按拍摄时间倒序的游标分页接口。
+ * RegisterReflectionForBinding：native image 下 DayCount 作为 JSON 数组元素需要反射 +
+ * Jackson 绑定提示（返回值若是 Map<String,Object>，AOT 无法静态推断元素类型）。
  */
 @RestController
 @RequestMapping("/api/album")
+@RegisterReflectionForBinding(MediaItemRepository.DayCount.class)
 public class AlbumController {
 
     private final MediaItemRepository mediaItemRepository;
@@ -130,8 +134,8 @@ public class AlbumController {
 
     /** 时间轴：按日条目数（倒序），供前端可拖动时间轴显示年月日并定位 */
     @GetMapping("/timeline")
-    public Map<String, Object> timeline(@RequestParam(defaultValue = "all") String kind,
-                                        @RequestParam(required = false) Long mountId) {
-        return Map.of("days", mediaItemRepository.countByDay(kind, mountId));
+    public List<MediaItemRepository.DayCount> timeline(@RequestParam(defaultValue = "all") String kind,
+                                                       @RequestParam(required = false) Long mountId) {
+        return mediaItemRepository.countByDay(kind, mountId);
     }
 }

@@ -343,7 +343,7 @@ async function loadTimeline() {
     const res = await api.get('/album/timeline', {
       params: { kind: kind.value, mountId: mountFilter.value || undefined }
     })
-    timeline.value = res.data.days || []
+    timeline.value = res.data || []
     if (!railDragging.value) syncRailToStart()
   } catch (e) {
     // 忽略
