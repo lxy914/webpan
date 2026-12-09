@@ -19,6 +19,7 @@
       </div>
 
       <el-table
+        class="wp-table"
         :data="mounts"
         v-loading="loading"
         empty-text="还没有挂载，点击右上角「添加挂载」开始"

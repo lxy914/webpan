@@ -97,6 +97,7 @@
 
       <el-table
         ref="tableRef"
+        class="wp-table"
         :data="rows"
         v-loading="loading"
         row-class-name="file-row"
@@ -540,10 +541,10 @@ function iconOf(row) {
 function iconColor(row) {
   if (row.directory) return '#e6a23c'
   if (row.kind === 'image') return '#67c23a'
-  if (row.kind === 'video') return '#409eff'
+  if (row.kind === 'video') return '#2563eb'
   if (row.kind === 'audio') return '#9b59b6'
   if (extOf(row.name) === 'pdf') return '#f56c6c'
-  return '#909399'
+  return '#94a3b8'
 }
 
 // ---------- 分块上传 ----------
@@ -885,18 +886,18 @@ async function copyShareLink() {
 }
 
 .mount-hint {
-  color: #909399;
+  color: #94a3b8;
   font-size: 12px;
 }
 
 .selection-hint {
-  color: #409eff;
+  color: #2563eb;
   font-size: 13px;
 }
 
 .upload-panel {
-  border: 1px solid #ebeef5;
-  border-radius: 8px;
+  border: 1px solid #e4ecfc;
+  border-radius: 10px;
   background: #fff;
   padding: 10px 14px;
   margin-bottom: 12px;
@@ -906,12 +907,12 @@ async function copyShareLink() {
   display: flex;
   justify-content: space-between;
   font-size: 13px;
-  color: #606266;
+  color: #475569;
   margin-bottom: 6px;
 }
 
 .upload-panel-head a {
-  color: #409eff;
+  color: #2563eb;
 }
 
 .upload-task {
@@ -937,7 +938,7 @@ async function copyShareLink() {
   width: 150px;
   text-align: right;
   font-size: 12px;
-  color: #909399;
+  color: #94a3b8;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

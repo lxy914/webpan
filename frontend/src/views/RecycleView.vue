@@ -23,11 +23,11 @@
         </div>
       </div>
 
-      <el-table :data="items" v-loading="loading" empty-text="回收站是空的">
+      <el-table class="wp-table" :data="items" v-loading="loading" empty-text="回收站是空的">
         <el-table-column label="名称" min-width="220">
           <template #default="{ row }">
             <div class="file-name-cell">
-              <span class="file-icon" :style="{ color: row.directory ? '#e6a23c' : '#909399' }">
+              <span class="file-icon" :style="{ color: row.directory ? '#e6a23c' : '#94a3b8' }">
                 <el-icon :size="22">
                   <Folder v-if="row.directory" />
                   <Document v-else />

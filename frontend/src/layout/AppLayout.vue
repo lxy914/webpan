@@ -2,8 +2,8 @@
   <div class="app-shell">
     <aside class="app-sidebar">
       <div class="app-logo">
-        <span class="logo-dot"></span>
-        WebPan
+        <span class="logo-mark">W</span>
+        <span>WebPan</span>
       </div>
       <el-menu class="app-menu" :default-active="activeMenu" router>
         <el-menu-item index="/files">
@@ -28,7 +28,7 @@
         </el-menu-item>
       </el-menu>
       <div class="app-sidebar-footer">
-        <el-button text style="color: #cfd8e3; width: 100%" @click="logout">
+        <el-button text style="width: 100%; justify-content: flex-start" @click="logout">
           <el-icon><SwitchButton /></el-icon>
           &nbsp;退出登录
         </el-button>

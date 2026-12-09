@@ -117,8 +117,8 @@ function parentOf(vp) {
 
 <style scoped>
 .dir-list {
-  border: 1px solid #ebeef5;
-  border-radius: 8px;
+  border: 1px solid #e4ecfc;
+  border-radius: 10px;
   min-height: 220px;
   max-height: 320px;
   overflow-y: auto;
@@ -135,7 +135,7 @@ function parentOf(vp) {
 }
 
 .dir-row:hover {
-  background: #f5f7fa;
+  background: #f4f7fb;
 }
 
 .dir-name {
@@ -146,12 +146,12 @@ function parentOf(vp) {
 }
 
 .dir-arrow {
-  color: #c0c4cc;
+  color: #b6c2d4;
 }
 
 .dir-empty {
   text-align: center;
-  color: #909399;
+  color: #94a3b8;
   padding: 60px 0;
   font-size: 13px;
 }
@@ -165,7 +165,7 @@ function parentOf(vp) {
 .dir-current {
   flex: 1;
   text-align: left;
-  color: #909399;
+  color: #94a3b8;
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;

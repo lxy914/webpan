@@ -14,11 +14,11 @@
         </div>
       </div>
 
-      <el-table :data="shares" v-loading="loading" empty-text="还没有创建分享">
+      <el-table class="wp-table" :data="shares" v-loading="loading" empty-text="还没有创建分享">
         <el-table-column label="名称" min-width="220">
           <template #default="{ row }">
             <div class="file-name-cell">
-              <span class="file-icon" :style="{ color: row.directory ? '#e6a23c' : '#409eff' }">
+              <span class="file-icon" :style="{ color: row.directory ? '#e6a23c' : '#2563eb' }">
                 <el-icon :size="22">
                   <Folder v-if="row.directory" />
                   <Document v-else />
@@ -164,7 +164,7 @@ async function remove(row) {
 
 .qr-tip {
   margin: 0;
-  color: #909399;
+  color: #94a3b8;
   font-size: 12px;
 }
 </style>

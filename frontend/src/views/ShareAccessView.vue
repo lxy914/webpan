@@ -92,7 +92,7 @@
             <el-table-column label="名称" min-width="260">
               <template #default="{ row }">
                 <div class="file-name-cell" style="cursor: pointer" @click="openEntry(row)">
-                  <span class="file-icon" :style="{ color: row.directory ? '#e6a23c' : '#409eff' }">
+                  <span class="file-icon" :style="{ color: row.directory ? '#e6a23c' : '#2563eb' }">
                     <el-icon :size="20">
                       <Folder v-if="row.directory" />
                       <VideoPlay v-else-if="row.kind === 'video'" />

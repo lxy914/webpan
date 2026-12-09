@@ -4,7 +4,7 @@
       <div class="page-header">
         <h2 class="page-title">相册</h2>
         <div class="page-actions">
-          <span v-if="stats" style="color: #909399; font-size: 13px">
+          <span v-if="stats" style="color: #94a3b8; font-size: 13px">
             照片 {{ stats.images }} · 视频 {{ stats.videos }}
           </span>
         </div>
@@ -101,7 +101,7 @@
         <p>还没有照片，请先在「挂载管理」中添加目录并等待扫描完成</p>
       </div>
 
-      <div v-if="loadingNewer" style="text-align: center; padding: 10px; color: #909399">
+      <div v-if="loadingNewer" style="text-align: center; padding: 10px; color: #94a3b8">
         加载更新的照片…
       </div>
 
@@ -151,12 +151,12 @@
         </div>
       </section>
 
-      <div v-if="loading" style="text-align: center; padding: 26px; color: #909399">
+      <div v-if="loading" style="text-align: center; padding: 26px; color: #94a3b8">
         加载中…
       </div>
       <div
         v-else-if="!hasMore && items.length > 0"
-        style="text-align: center; padding: 26px; color: #c0c4cc; font-size: 13px"
+        style="text-align: center; padding: 26px; color: #b6c2d4; font-size: 13px"
       >
         已经到底了
       </div>
