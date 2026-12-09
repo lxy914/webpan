@@ -169,6 +169,13 @@
         @pointerdown="startRailDrag"
       >
         <div class="album-rail-line"></div>
+        <span
+          v-for="tick in railTicks"
+          :key="tick.key"
+          class="album-rail-tick"
+          :class="{ year: tick.yearStart }"
+          :style="{ top: tick.percent + '%' }"
+        >{{ tick.label }}</span>
         <div class="album-rail-thumb" :style="{ top: railPercent + '%' }">
           <span v-if="railDragging" class="album-rail-bubble">{{ railLabel }}</span>
         </div>
@@ -234,6 +241,39 @@ const scanningMounts = computed(() =>
 )
 const scanningMount = computed(() => scanningMounts.value[0] || null)
 const albumMounts = computed(() => mounts.value.filter((mount) => mount.albumEnabled))
+
+/** 时间轴刻度：每个年月一个标记，按轨道高度抽样避免文字重叠 */
+const railTicks = computed(() => {
+  const list = timeline.value
+  const n = list.length
+  if (n <= 1) return []
+  const marks = []
+  let currentMonth = ''
+  let prevYear = ''
+  for (let i = 0; i < n; i++) {
+    const month = list[i].date.slice(0, 7)
+    if (month === currentMonth) continue
+    currentMonth = month
+    const year = month.slice(0, 4)
+    marks.push({ month, index: i, yearStart: year !== prevYear })
+    prevYear = year
+  }
+  const shown = []
+  let lastPercent = -100
+  for (const mark of marks) {
+    const percent = (mark.index / (n - 1)) * 100
+    // 年份刻度优先保留；普通月份需拉开至少 8% 轨道高度
+    if (percent - lastPercent < (mark.yearStart ? 5 : 8)) continue
+    shown.push({
+      key: mark.month,
+      percent,
+      yearStart: mark.yearStart,
+      label: mark.yearStart ? `${mark.month.slice(0, 4)}年` : `${Number(mark.month.slice(5, 7))}月`
+    })
+    lastPercent = percent
+  }
+  return shown
+})
 
 const groups = computed(() => {
   const result = []
@@ -656,6 +696,7 @@ function onScroll() {
 }
 
 onMounted(() => {
+  document.documentElement.classList.add('hide-native-scrollbar')
   restorePosition()
   refresh()
   loadMounts()
@@ -665,6 +706,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  document.documentElement.classList.remove('hide-native-scrollbar')
   if (pollTimer) clearInterval(pollTimer)
   window.removeEventListener('scroll', onScroll)
   window.removeEventListener('keydown', onKeydown)
