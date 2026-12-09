@@ -69,6 +69,8 @@ public class ThumbnailService {
     /** 限制并发生成数量，避免大量照片首屏同时解码/抽帧打满 CPU */
     private final Semaphore generatePermits;
     private volatile Boolean ffmpegAvailable;
+    /** native image 下 ImageIO 可能整体不可用（类初始化失败）；一旦触发即固定回退 ffmpeg */
+    private volatile boolean imageIoBroken;
 
     public ThumbnailService(VirtualPathResolver resolver, WebpanProperties props) throws IOException {
         this.resolver = resolver;
@@ -225,6 +227,9 @@ public class ThumbnailService {
     }
 
     private Result generateFromImage(Path file, Path out, int width, Integer knownOrientation) {
+        if (imageIoBroken) {
+            return Result.UNAVAILABLE;   // ImageIO 不可用，直接交给 ffmpeg
+        }
         try (ImageInputStream iis = ImageIO.createImageInputStream(file.toFile())) {
             if (iis == null) {
                 return Result.FAILED;
@@ -246,6 +251,13 @@ public class ThumbnailService {
             } finally {
                 reader.dispose();
             }
+        } catch (LinkageError e) {
+            // native image 中 ImageIO/AWT 可能不可用：NoClassDefFoundError（类初始化已失败）、
+            // ExceptionInInitializerError、UnsatisfiedLinkError（缺本地库）都是 Error，
+            // catch(Exception) 接不住，不处理会直接穿透成 500。
+            imageIoBroken = true;
+            log.warn("ImageIO 不可用，图片缩略图改走 ffmpeg: {}", e.toString());
+            return Result.UNAVAILABLE;
         } catch (Exception e) {
             log.debug("图片缩略图生成失败: {} ({})", file, e.getMessage());
             return Result.FAILED;
