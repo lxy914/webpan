@@ -488,6 +488,11 @@ a {
   border-radius: var(--wp-radius) !important;
 }
 
+.scan-progress {
+  max-width: 480px;
+  margin-top: 8px;
+}
+
 /* ---------- 可拖动时间轴 ---------- */
 .album-rail {
   position: fixed;

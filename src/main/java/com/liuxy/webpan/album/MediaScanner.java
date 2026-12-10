@@ -32,8 +32,10 @@ import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -63,6 +65,8 @@ public class MediaScanner {
     private static final int MAX_DEPTH = 64;
     /** IN 条件分块，避免超出 SQLite 变量数上限 */
     private static final int CHUNK = 400;
+    /** 扫描进度日志的最小间隔：控制台能持续看到进展，又不刷屏 */
+    private static final long PROGRESS_LOG_INTERVAL_MS = 3000;
 
     private final MountRepository mountRepository;
     private final MediaItemRepository mediaItemRepository;
@@ -89,6 +93,17 @@ public class MediaScanner {
                 t.setPriority(Thread.MIN_PRIORITY);
                 return t;
             }, new ThreadPoolExecutor.DiscardPolicy());
+
+    /**
+     * 并行解析 EXIF/视频元数据：首轮上万张照片的瓶颈就是逐文件元数据读取，
+     * 小规模线程池按批并行能明显缩短首次扫描等待；SQLite 写入仍由扫描线程单线程完成。
+     */
+    private final ExecutorService metaExecutor = Executors.newFixedThreadPool(
+            Math.min(8, Math.max(2, Runtime.getRuntime().availableProcessors())), r -> {
+                Thread t = new Thread(r, "album-meta");
+                t.setDaemon(true);
+                return t;
+            });
 
     private final ConcurrentHashMap<Long, ScanStatus> states = new ConcurrentHashMap<>();
     private final Set<Long> running = ConcurrentHashMap.newKeySet();
@@ -194,7 +209,7 @@ public class MediaScanner {
             states.put(d.relPath(), d);
         }
         Ctx ctx = new Ctx(mountId, mount.getVirtualPath(), true, now, Duration.ofMinutes(2),
-                states, props.albumPregenerateLimit());
+                states, props.albumPregenerateLimit(), false);
         scanDir(ctx, dir, relDir, 0);
         cleanupGoneDirs(ctx, mount);
         if (props.albumPregenerateThumbnails() && !ctx.pregen.isEmpty()) {
@@ -243,7 +258,7 @@ public class MediaScanner {
         int quietMinutes = (int) Math.max(2, TimeUnit.MILLISECONDS.toMinutes(Math.max(
                 2 * props.albumScanIntervalMs(), Duration.ofMinutes(5).toMillis())));
         Ctx ctx = new Ctx(mountId, mount.getVirtualPath(), full, now,
-                Duration.ofMinutes(quietMinutes), dirStates, props.albumPregenerateLimit());
+                Duration.ofMinutes(quietMinutes), dirStates, props.albumPregenerateLimit(), true);
 
         publish(ctx, mountId, "scanning", false);
         log.info("开始扫描相册: {} ({}) 模式={}", mount.getName(), root, full ? "全量" : "增量");
@@ -292,6 +307,7 @@ public class MediaScanner {
         if (!dirAttrs.isDirectory() || dirAttrs.isSymbolicLink()) {
             return;
         }
+        ctx.currentDir = relDir;
         LocalDateTime dirModified = millisOf(dirAttrs);
         DirSnapshot snap = ctx.dirStates.remove(relDir);
 
@@ -360,7 +376,7 @@ public class MediaScanner {
             scanDir(ctx, subDirs.get(i), subRels.get(i), depth + 1);
         }
         if (((ctx.dirsScanned + ctx.dirsSkipped) & 15) == 0) {
-            publish(ctx, ctx.mountId, "scanning", false);
+            publishProgress(ctx);
         }
     }
 
@@ -372,6 +388,7 @@ public class MediaScanner {
      */
     private void diffAndWrite(Ctx ctx, String relDir, List<FsMedia> media, DirSnapshot snap,
                               LocalDateTime dirModified, int entries, int childDirs) {
+        long startedAt = System.nanoTime();
         Map<String, MediaIndexRow> existing = new HashMap<>();
         List<Long> dupIds = List.of();
         // 注意：即使目录已无媒体文件也要载入数据库行，否则残留行永远不会被删除
@@ -399,6 +416,9 @@ public class MediaScanner {
         List<Long> gone = new ArrayList<>();
         final List<Long> duplicates = dupIds;          // lambda 只能捕获最终变量
 
+        // 第一遍：区分未变更（直接计数）与需要读元数据的变更文件
+        List<FsMedia> changedFiles = new ArrayList<>();
+        List<MediaIndexRow> changedOld = new ArrayList<>();   // 与 changedFiles 一一对应，null 表示新增
         for (FsMedia f : media) {
             MediaIndexRow old = existing.remove(f.name());
             boolean changed = old == null
@@ -410,17 +430,37 @@ public class MediaScanner {
                 ctx.processed++;
                 continue;   // 未变更：什么都不做
             }
-            MediaMetadataReader.Meta meta = readMeta(ctx, f);
-            MediaItem item = toItem(ctx.mountId, relDir, f, meta);
-            if (old == null) {
-                inserts.add(item);
-                ctx.added++;
-            } else {
-                updates.add(new Object[]{old.id(), item});
-                ctx.updated++;
+            changedFiles.add(f);
+            changedOld.add(old);
+        }
+
+        // 第二遍：分批并行解析元数据（首轮上万张照片的瓶颈就在这里），
+        // 每批完成即更新计数并发布进度，大目录内部也能看到前进
+        final int metaBatch = 64;
+        for (int start = 0; start < changedFiles.size(); start += metaBatch) {
+            int end = Math.min(start + metaBatch, changedFiles.size());
+            List<Future<MediaMetadataReader.Meta>> pending = new ArrayList<>(end - start);
+            for (FsMedia f : changedFiles.subList(start, end)) {
+                pending.add(metaExecutor.submit(() -> readMeta(ctx, f)));
             }
-            ctx.processed++;
-            ctx.enqueue(f, meta, relDir);
+            for (int i = start; i < end; i++) {
+                FsMedia f = changedFiles.get(i);
+                MediaIndexRow old = changedOld.get(i);
+                MediaMetadataReader.Meta meta = awaitMeta(pending.get(i - start), f);
+                MediaItem item = toItem(ctx.mountId, relDir, f, meta);
+                if (old == null) {
+                    inserts.add(item);
+                    ctx.added++;
+                } else {
+                    updates.add(new Object[]{old.id(), item});
+                    ctx.updated++;
+                }
+                ctx.processed++;
+                ctx.enqueue(f, meta, relDir);
+            }
+            if (ctx.reportProgress) {
+                publishProgress(ctx);
+            }
         }
         for (MediaIndexRow row : existing.values()) {
             if (row.id() != null) {
@@ -463,6 +503,13 @@ public class MediaScanner {
                 dirStateRepository.touch(snap.id(), dirModified, entries, childDirs, checkedAt);
             }
         });
+
+        // 目录级耗时：打开 info 日志时可直接定位哪个目录拖慢了扫描
+        if (log.isDebugEnabled() && (!inserts.isEmpty() || !updates.isEmpty() || !gone.isEmpty())) {
+            log.info("目录比对: {} 新增 {} 变更 {} 清理 {}（{}ms）", relDir,
+                    inserts.size(), updates.size(), gone.size(),
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt));
+        }
     }
 
     /**
@@ -500,6 +547,18 @@ public class MediaScanner {
             return metadataReader.read(f.path(), f.kind(), f.modified());
         } catch (Exception e) {
             log.debug("读取媒体元数据失败: {} ({})", f.path(), e.getMessage());
+            return new MediaMetadataReader.Meta(f.modified(), "mtime", null, null, null, null);
+        }
+    }
+
+    /** 取并行元数据读取结果；线程中断时恢复标志并回退到 mtime，不中断整轮扫描 */
+    private static MediaMetadataReader.Meta awaitMeta(Future<MediaMetadataReader.Meta> future, FsMedia f) {
+        try {
+            return future.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new MediaMetadataReader.Meta(f.modified(), "mtime", null, null, null, null);
+        } catch (ExecutionException e) {
             return new MediaMetadataReader.Meta(f.modified(), "mtime", null, null, null, null);
         }
     }
@@ -544,6 +603,26 @@ public class MediaScanner {
                 ctx.dirsSkipped, ctx.added, ctx.updated, ctx.removed, phase,
                 ctx.now, finished ? LocalDateTime.now() : null));
     }
+
+    /**
+     * 发布扫描进度供前端轮询，同时按间隔打印进度日志：
+     * 首轮上万张照片时能在控制台持续看到处理量与当前目录，便于定位卡顿。
+     */
+    private void publishProgress(Ctx ctx) {
+        if (!ctx.reportProgress) {
+            return;
+        }
+        publish(ctx, ctx.mountId, "scanning", false);
+        long now = System.currentTimeMillis();
+        if (now - ctx.lastLogAt < PROGRESS_LOG_INTERVAL_MS) {
+            return;
+        }
+        ctx.lastLogAt = now;
+        log.info("扫描进度: mount={} 已处理 {}/{} 个文件，目录 {}+{}（扫描/跳过），新增 {} 变更 {} 清理 {}，当前目录 {}",
+                ctx.mountId, ctx.processed, ctx.found, ctx.dirsScanned, ctx.dirsSkipped,
+                ctx.added, ctx.updated, ctx.removed, ctx.currentDir);
+    }
+
     /**
      * mtime 粒度保护：文件系统的时间戳精度可能粗至 1-2 秒（exFAT/FAT、部分网络共享），
      * 刚被改动过的目录不信任指纹，避免"同一秒内新增文件"被永久漏掉。
@@ -594,6 +673,7 @@ public class MediaScanner {
     public void shutdown() {
         executor.shutdownNow();
         thumbnailExecutor.shutdownNow();
+        metaExecutor.shutdownNow();
     }
 
     /** 单个媒体文件的磁盘快照 */
@@ -613,8 +693,15 @@ public class MediaScanner {
         final Duration quietWindow;
         final Map<String, DirSnapshot> dirStates;
         final int pregenLimit;
+        /** 整轮扫描（doScan）才对外发布进度；watcher 触发的子树同步是静默的 */
+        final boolean reportProgress;
         /** 按拍摄时间保留最新 pregenLimit 项，避免首轮导入时无界排队 */
         final PriorityQueue<PregenTask> pregen;
+
+        /** 当前正在处理的目录，仅用于进度日志 */
+        String currentDir = "";
+        /** 上次打印进度日志的时间戳（毫秒），节流用 */
+        long lastLogAt;
 
         int found;
         int processed;
@@ -627,7 +714,7 @@ public class MediaScanner {
         int errors;
 
         Ctx(long mountId, String virtualRoot, boolean full, LocalDateTime now, Duration quietWindow,
-            Map<String, DirSnapshot> dirStates, int pregenLimit) {
+            Map<String, DirSnapshot> dirStates, int pregenLimit, boolean reportProgress) {
             this.mountId = mountId;
             this.virtualRoot = virtualRoot;
             this.full = full;
@@ -635,6 +722,7 @@ public class MediaScanner {
             this.quietWindow = quietWindow;
             this.dirStates = dirStates;
             this.pregenLimit = pregenLimit;
+            this.reportProgress = reportProgress;
             this.pregen = new PriorityQueue<>(Comparator.comparing(PregenTask::mtime));
         }
 

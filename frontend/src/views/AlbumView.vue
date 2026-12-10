@@ -91,9 +91,19 @@
         show-icon
       >
         <template #title>
-          正在扫描相册：{{ scanningMount.name }}（已比对 {{ scanningMount.scan.processed }} 个文件，
-          跳过 {{ scanningMount.scan.dirsSkipped }} 个未变更目录），完成后会自动刷新
+          正在扫描相册：{{ scanningMount.name }}（已处理 {{ scanningMount.scan.processed }} / 已发现
+          {{ scanningMount.scan.total }} 个文件，跳过 {{ scanningMount.scan.dirsSkipped }} 个未变更目录），
+          完成后会自动刷新
         </template>
+        <el-progress
+          v-if="scanningMount.scan.phase === 'scanning' && scanningMount.scan.total > 0"
+          class="scan-progress"
+          :percentage="scanPercent"
+          :stroke-width="5"
+          :show-text="false"
+          striped
+          striped-flow
+        />
       </el-alert>
 
       <div v-if="!loading && items.length === 0" class="album-empty">
@@ -241,6 +251,13 @@ const scanningMounts = computed(() =>
 )
 const scanningMount = computed(() => scanningMounts.value[0] || null)
 const albumMounts = computed(() => mounts.value.filter((mount) => mount.albumEnabled))
+
+/** 扫描进度：total 是已发现的媒体数，processed 是已处理数；发现结果增长时比例会波动，属正常 */
+const scanPercent = computed(() => {
+  const scan = scanningMount.value?.scan
+  if (!scan || !scan.total) return 0
+  return Math.min(100, Math.round((scan.processed / scan.total) * 100))
+})
 
 /** 时间轴刻度：每个年月一个标记，按轨道高度抽样避免文字重叠 */
 const railTicks = computed(() => {
