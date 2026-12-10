@@ -10,6 +10,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
@@ -29,6 +30,15 @@ import static org.assertj.core.api.Assertions.assertThat;
         "webpan.album-pregenerate-thumbnails=false"
 })
 class MediaScannerTest {
+
+    static {
+        // 单独运行本类时也要能建库：@SpringBootTest 不执行 main 中的 initializer
+        try {
+            Files.createDirectories(Path.of("./target/test-data").toAbsolutePath().normalize());
+        } catch (IOException e) {
+            throw new UncheckedIOException("无法创建测试数据目录", e);
+        }
+    }
 
     @TempDir
     Path root;

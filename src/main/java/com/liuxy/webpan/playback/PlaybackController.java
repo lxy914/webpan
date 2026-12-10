@@ -2,6 +2,9 @@ package com.liuxy.webpan.playback;
 
 import com.liuxy.webpan.common.ApiException;
 import com.liuxy.webpan.storage.VirtualPathResolver;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -19,6 +22,8 @@ import java.time.LocalDateTime;
 @RestController
 @RequestMapping("/api/playback")
 public class PlaybackController {
+
+    private static final Logger log = LoggerFactory.getLogger(PlaybackController.class);
 
     private final PlaybackProgressRepository repository;
 
@@ -48,15 +53,21 @@ public class PlaybackController {
             throw ApiException.badRequest("path 不能为空");
         }
         String virtualPath = VirtualPathResolver.normalize(request.path());
-        PlaybackProgress progress = repository.findByVirtualPath(virtualPath).orElseGet(() -> {
-            PlaybackProgress created = new PlaybackProgress();
-            created.setVirtualPath(virtualPath);
-            return created;
-        });
-        progress.setPositionMs(Math.max(0, request.positionMs()));
-        progress.setDurationMs(request.durationMs());
-        progress.setUpdatedAt(LocalDateTime.now());
-        repository.save(progress);
+        try {
+            PlaybackProgress progress = repository.findByVirtualPath(virtualPath).orElseGet(() -> {
+                PlaybackProgress created = new PlaybackProgress();
+                created.setVirtualPath(virtualPath);
+                return created;
+            });
+            progress.setPositionMs(Math.max(0, request.positionMs()));
+            progress.setDurationMs(request.durationMs());
+            progress.setUpdatedAt(LocalDateTime.now());
+            repository.save(progress);
+        } catch (DataAccessException e) {
+            // 进度上报是尽力而为：库繁忙/锁定时丢弃本次（前端约 4s 后还会再报），
+            // 不让一次写失败把播放体验变成 500 弹错
+            log.debug("播放进度保存失败（忽略本次）: {}", e.getMessage());
+        }
         return ResponseEntity.noContent().build();
     }
 }
