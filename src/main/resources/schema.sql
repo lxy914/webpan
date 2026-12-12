@@ -39,7 +39,8 @@ create table if not exists media_item (
     width integer,
     height integer,
     duration_ms bigint,
-    orientation integer
+    orientation integer,
+    meta_version integer
 );
 
 create table if not exists media_dir_state (

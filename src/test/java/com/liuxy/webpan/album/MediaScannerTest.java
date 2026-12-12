@@ -196,6 +196,27 @@ class MediaScannerTest {
     }
 
     /**
+     * 解析规则升级后（meta_version 落后）的行应当重读一次，且不会每轮重读。
+     * 这里用全量扫描，因为目录指纹未变的目录会被整目录跳过。
+     */
+    @Test
+    void staleMetaVersionTriggersOneTimeReread() throws Exception {
+        write("2024/a.jpg");
+        scan(true);
+        assertThat(jdbcTemplate.queryForObject("select meta_version from media_item", Integer.class))
+                .isEqualTo(MediaMetadataReader.READER_VERSION);
+
+        jdbcTemplate.update("update media_item set meta_version = 1");
+        scan(true);
+        assertThat(scanner.status(mountId).updated()).as("旧版本行重读一次").isEqualTo(1);
+        assertThat(jdbcTemplate.queryForObject("select meta_version from media_item", Integer.class))
+                .isEqualTo(MediaMetadataReader.READER_VERSION);
+
+        scan(true);
+        assertThat(scanner.status(mountId).updated()).as("版本已追平，不再反复重读").isZero();
+    }
+
+    /**
      * 事件触发的子树同步：新增文件不等定时扫描即可进索引。
      * syncWatchedDir 扫的是后台单线程队列，这里轮询等待而不是再跑一轮扫描，
      * 避免“靠下一轮扫描才能看到”掩盖事件同步本身失效。
@@ -365,6 +386,9 @@ class MediaScannerTest {
         item.setFileModified(mtime);
         item.setTakenAt(mtime);
         item.setTakenSource("mtime");
+        // 本用例只关心 parent_path 回填与索引，给旧行打上当前版本戳，
+        // 免得“无版本戳”触发的重读干扰 updated/added 断言（重读本身另有专测）
+        item.setMetaVersion(MediaMetadataReader.READER_VERSION);
         return item;
     }
 

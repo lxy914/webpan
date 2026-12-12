@@ -22,11 +22,13 @@ import java.util.Map;
 public class MediaItemRepository {
 
     private static final String COLUMNS = "id, mount_id, rel_path, parent_path, name, kind, mime_type, "
-            + "file_size, file_modified, taken_at, taken_source, width, height, duration_ms, orientation";
+            + "file_size, file_modified, taken_at, taken_source, width, height, duration_ms, orientation, "
+            + "meta_version";
 
     private static final String INSERT_SQL = "insert into media_item (mount_id, rel_path, parent_path, name, kind, "
-            + "mime_type, file_size, file_modified, taken_at, taken_source, width, height, duration_ms, orientation) "
-            + "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+            + "mime_type, file_size, file_modified, taken_at, taken_source, width, height, duration_ms, "
+            + "orientation, meta_version) "
+            + "values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
 
     private static final RowMapper<MediaItem> MAPPER = (rs, n) -> {
         MediaItem item = new MediaItem();
@@ -46,6 +48,7 @@ public class MediaItemRepository {
         long duration = rs.getLong("duration_ms");
         item.setDurationMs(rs.wasNull() ? null : duration);
         item.setOrientation(nullableInt(rs, "orientation"));
+        item.setMetaVersion(nullableInt(rs, "meta_version"));
         return item;
     };
 
@@ -121,7 +124,8 @@ public class MediaItemRepository {
      * 用最小投影而非实体：避免一次比对把整目录实体都读出来。
      */
     public List<MediaIndexRow> findInDir(long mountId, String parentPath) {
-        return client.sql("select id, name, file_size, file_modified, taken_at, taken_source from media_item "
+        return client.sql("select id, name, file_size, file_modified, taken_at, taken_source, meta_version "
+                        + "from media_item "
                         + "where mount_id = :mountId and parent_path = :parentPath")
                 .param("mountId", mountId).param("parentPath", parentPath)
                 .query((rs, n) -> new MediaIndexRow(
@@ -130,7 +134,8 @@ public class MediaItemRepository {
                         rs.getLong("file_size"),
                         SqlTime.getNullable(rs, "file_modified"),
                         SqlTime.getNullable(rs, "taken_at"),
-                        rs.getString("taken_source")))
+                        rs.getString("taken_source"),
+                        nullableInt(rs, "meta_version")))
                 .list();
     }
 
@@ -181,11 +186,12 @@ public class MediaItemRepository {
     public int updateIndex(Long id, String name, String kind, String mimeType, String parentPath,
                            long fileSize, LocalDateTime fileModified, LocalDateTime takenAt,
                            String takenSource, Integer width, Integer height, Long durationMs,
-                           Integer orientation) {
+                           Integer orientation, Integer metaVersion) {
         return client.sql("update media_item set name = :name, kind = :kind, mime_type = :mimeType, "
                         + "parent_path = :parentPath, file_size = :fileSize, file_modified = :fileModified, "
                         + "taken_at = :takenAt, taken_source = :takenSource, width = :width, height = :height, "
-                        + "duration_ms = :durationMs, orientation = :orientation where id = :id")
+                        + "duration_ms = :durationMs, orientation = :orientation, "
+                        + "meta_version = :metaVersion where id = :id")
                 .param("name", name)
                 .param("kind", kind)
                 .param("mimeType", mimeType)
@@ -198,6 +204,7 @@ public class MediaItemRepository {
                 .param("height", height)
                 .param("durationMs", durationMs)
                 .param("orientation", orientation)
+                .param("metaVersion", metaVersion)
                 .param("id", id)
                 .update();
     }
@@ -269,11 +276,11 @@ public class MediaItemRepository {
         } else {
             jdbc.update("update media_item set mount_id = ?, rel_path = ?, parent_path = ?, name = ?, kind = ?, "
                             + "mime_type = ?, file_size = ?, file_modified = ?, taken_at = ?, taken_source = ?, "
-                            + "width = ?, height = ?, duration_ms = ?, orientation = ? where id = ?",
+                            + "width = ?, height = ?, duration_ms = ?, orientation = ?, meta_version = ? where id = ?",
                     item.getMountId(), item.getRelPath(), item.getParentPath(), item.getName(), item.getKind(),
                     item.getMimeType(), item.getFileSize(), SqlTime.toMillis(item.getFileModified()),
                     SqlTime.toMillis(item.getTakenAt()), item.getTakenSource(), item.getWidth(), item.getHeight(),
-                    item.getDurationMs(), item.getOrientation(), item.getId());
+                    item.getDurationMs(), item.getOrientation(), item.getMetaVersion(), item.getId());
         }
     }
 
@@ -300,6 +307,7 @@ public class MediaItemRepository {
         setNullableInt(ps, 12, item.getHeight());
         setNullableLong(ps, 13, item.getDurationMs());
         setNullableInt(ps, 14, item.getOrientation());
+        setNullableInt(ps, 15, item.getMetaVersion());
     }
 
     private static void setNullableLong(PreparedStatement ps, int index, Long value) throws SQLException {

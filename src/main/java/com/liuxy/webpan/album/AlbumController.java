@@ -39,7 +39,7 @@ public class AlbumController {
 
     public record AlbumItem(Long id, String name, String path, String kind, String mimeType,
                             long size, LocalDateTime takenAt, Integer width, Integer height,
-                            Long durationMs) {
+                            Long durationMs, String takenSource) {
     }
 
     public record Cursor(String takenAt, Long id) {
@@ -96,7 +96,7 @@ public class AlbumController {
             String virtualPath = mount.getVirtualPath() + ("/".equals(item.getRelPath()) ? "" : item.getRelPath());
             items.add(new AlbumItem(item.getId(), item.getName(), virtualPath, item.getKind(),
                     item.getMimeType(), item.getFileSize(), item.getTakenAt(),
-                    item.getWidth(), item.getHeight(), item.getDurationMs()));
+                    item.getWidth(), item.getHeight(), item.getDurationMs(), item.getTakenSource()));
         }
         // direction=newer 时 client 用返回的首条作为新的向上游标，该 nextCursor 仅供向下翻页续用
         Cursor nextCursor = null;

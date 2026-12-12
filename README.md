@@ -15,7 +15,7 @@
 - **回收站**：删除默认软删除，保留 30 天后自动清理，可随时还原或彻底删除
 
 ### 相册
-- 自动扫描挂载目录中的图片与视频，按拍摄时间（EXIF > 视频元数据 > 文件名日期 > 文件修改时间）生成时间线
+- 自动扫描挂载目录中的图片与视频，按拍摄时间生成时间线（图片：EXIF → 文件名 → 修改时间；视频：容器元数据 → 文件名 → 修改时间，规则见下）
 - 按日 / 月 / 年分组，支持挂载筛选、跳到指定月份（服务端锚点定位，无需预先加载）、缩略图大小三档切换
 - 浏览位置记忆：重新进入相册从上次查看的位置继续，向上滚动自动加载更新的照片
 - 支持选择模式，单选 / 多选批量删除（移入回收站）
@@ -25,6 +25,25 @@
 - 缩略图按需生成 + 扫描后预生成（按拍摄时间取最新 N 项，有界队列 + 并发限流）
 - 缩略图宽度归一到固定档位，解码失败有负缓存，图片与视频统一由 ffmpeg 生成（详见“说明与限制”）
 - 查看器支持视频/音频倍速、视频连播、同名 .srt/.vtt 字幕、播放进度跨设备同步、文件详情、"打开所在目录"
+
+### 拍摄时间取值规则
+
+每行 `media_item` 会记录 `taken_source`，说明这个日期从哪来，前端可据此区分“真实拍摄时间”与“只能拿修改时间凑”。
+
+| kind | 依次尝试 | taken_source |
+| --- | --- | --- |
+| image | `Exif SubIFD` 的 DateTimeOriginal / DateTimeDigitized → `Exif IFD0` 的 DateTimeOriginal / DateTime → 文件名 → 文件修改时间 | `exif` / `exif0` / `filename` / `mtime` |
+| video | MP4/MOV 容器 creation_time → ffprobe → 文件名 → 文件修改时间 | `video` / `ffprobe` / `filename` / `mtime` |
+
+几个踩过的坑：
+
+- **DateTimeOriginal 在 Exif 子目录**，不是 IFD0，必须通过 IFD0 的 ExifIFDPointer(0x8769) 才能取到；只读 IFD0 会漏掉手机照片，只读 SubIFD 会漏掉早期相机只写 `Date/Time` 的照片（本库有 738 张）
+- **容器时间是 UTC**，存库前必须换算成本地墙上时间，否则跨时区写入的视频会整批偏移、跨天聚到错误的日期
+- **哨兵值**：ffmpeg 拿不到 creation_time 时会写 0 → 1904-01-01，还有 1970-01-01、全 0 等形态；这类值一律不采信（早于 1970-01-03 或晚于今天 +2 天），否则垃圾日期会占满时间线两端
+- **文件名推断要保守**：14/17 位连续数字按 `yyyyMMddHHmmss[SSS]` 拆；13 位是毫秒、10 位是秒，且只认紧跟在 `mmexport`、`IMG`、`wx_camera`、`VID`、`Screenshot` 等已知前缀后的数字串（否则相册 id、订单号会被当成日期）；年份早于 1990 或晚于今天直接不采信
+- **宽高与方向**：EXIF 的 ExifImageWidth/Height 可能是缩略图尺寸（本库 1655 张被记成 320×240），真实像素优先取 JPEG/PNG/GIF/WebP/HEIF 头与 `PixelXDimension`；Orientation 规范位置在 IFD0
+- **ffprobe 兜底**：Matroska/WebM/AVI 等容器 metadata-extractor 读不出日期，走一次 `ffprobe -print_format json`（仅对缺时长的视频执行，不可用时缓存结论不再重试）
+- 解析规则升级时递增 `MediaMetadataReader.READER_VERSION`，写入 `media_item.meta_version`；扫描器发现版本落后会重读一次，不需要手动全量重扫
 
 ### 分享
 - 单文件或目录整包分享，可设置有效期
@@ -45,7 +64,7 @@
 | 后端 | Java 25 · Spring Boot 4.2（Spring Framework 7 · Spring JDBC / JdbcClient） |
 | 数据库 | SQLite（Hikari pool=4 · WAL · schema.sql 建表，无 ORM） |
 | 前端 | Vue 3 · Element Plus · Vite 6 · vue-router · axios · qrcode |
-| 媒体 | metadata-extractor（EXIF）· ffmpeg（缩略图生成，必需） |
+| 媒体 | metadata-extractor（EXIF / 容器元数据）· ffprobe（部分视频容器兜底）· ffmpeg（缩略图生成，必需） |
 
 ## 快速开始
 
@@ -227,6 +246,10 @@ mvn -Pnative -DskipTests native:compile
   对已有库无副作用）；历史版本新增的列由启动期 `SchemaUpgrade` 检查后补齐（SQLite 没有 `alter table ... if not exists`）。
   相册的 `(mount_id, rel_path)` 唯一索引仍由 `MediaIndexMigration` 建立并顺手清理重复行——
   在还含重复行的旧库上直接建唯一索引会失败，所以不能放进启动脚本。
+- 拍摄时间的取值规则写在 `MediaMetadataReader`，改规则时递增 `READER_VERSION`；版本号随每条索引存在
+  `media_item.meta_version`，扫描器发现版本落后会在下一轮全量核对时重读一次（不需要手动全量重扫，
+  增量轮因目录指纹短路也不会触发）。本库 11926 个文件重读一次：冷盘 ~275 秒、缓存热时 8~25 秒，
+  之后回到每轮 0.1 秒 / 1 行写入。
 - 缩略图缓存存储在 `~/.webpan/thumbnails`。`ThumbnailCacheSweeper` 每天清理一次：超过
   `webpan.thumbnail-cache-max-mb`（默认 4096MB）时按**哈希前缀目录**整桶淘汰最旧的一批（降到上限的 90%），
   顺带删掉超过 30 天的失败标记与超过 60 分钟的残留临时文件。按桶而不是按文件淘汰，是为了让清理

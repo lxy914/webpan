@@ -30,6 +30,7 @@ public class SchemaUpgrade {
     void upgrade() {
         addColumnIfMissing("media_item", "parent_path", "varchar(1024)");
         addColumnIfMissing("media_item", "orientation", "integer");
+        addColumnIfMissing("media_item", "meta_version", "integer");
         addColumnIfMissing("mount", "last_full_sweep_at", "timestamp");
         addColumnIfMissing("upload_session", "mtime", "bigint");
         addColumnIfMissing("share", "access_code", "varchar(64)");

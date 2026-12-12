@@ -425,6 +425,7 @@ public class MediaScanner {
                     || old.fileSize() != f.size()
                     || !Objects.equals(old.fileModified(), f.modified())
                     || old.takenAt() == null
+                    || outdatedReader(old)
                     || upgradeFromFileName(old, f);
             if (old != null && !changed) {
                 ctx.processed++;
@@ -483,7 +484,7 @@ public class MediaScanner {
                 mediaItemRepository.updateIndex((Long) u[0], it.getName(), it.getKind(), it.getMimeType(),
                         it.getParentPath(), it.getFileSize(), it.getFileModified(), it.getTakenAt(),
                         it.getTakenSource(), it.getWidth(), it.getHeight(), it.getDurationMs(),
-                        it.getOrientation());
+                        it.getOrientation(), it.getMetaVersion());
             }
             if (!inserts.isEmpty()) {
                 mediaItemRepository.saveAll(inserts);
@@ -520,6 +521,15 @@ public class MediaScanner {
     private static boolean upgradeFromFileName(MediaIndexRow old, FsMedia f) {
         return "mtime".equals(old.takenSource())
                 && MediaMetadataReader.parseFileNameDate(f.name()) != null;
+    }
+
+    /**
+     * 解析规则版本落后于当前实现：重读一次，让新加的 IFD0 日期、mp4 容器时间、ffprobe 兜底
+     * 等规则对存量条目生效。写回时会带上新版本号，因此每个文件只重读一次。
+     */
+    private static boolean outdatedReader(MediaIndexRow old) {
+        Integer version = old.metaVersion();
+        return version == null || version < MediaMetadataReader.READER_VERSION;
     }
 
     /** 指纹表中剩余的目录 = 本轮没有访问到 = 已被删除（或改名为隐藏目录） */
@@ -580,6 +590,7 @@ public class MediaScanner {
         item.setHeight(meta.height());
         item.setDurationMs(meta.durationMs());
         item.setOrientation(meta.orientation());
+        item.setMetaVersion(MediaMetadataReader.READER_VERSION);
         return item;
     }
 
