@@ -46,7 +46,7 @@
             {{ info.expiresAt ? '有效期至 ' + formatDateTime(info.expiresAt) : '永久有效' }}
           </div>
           <div v-if="info.kind === 'image'" class="share-file-preview">
-            <img :src="fileContentUrl" alt="" />
+            <img :src="fileViewUrl" alt="" />
           </div>
           <div v-else-if="info.kind === 'video'" class="share-file-preview">
             <video :src="fileContentUrl" controls></video>
@@ -198,6 +198,8 @@ function withCode(url) {
 }
 
 const fileContentUrl = computed(() => withCode(`/api/public/shares/${token}/content`))
+// 图片按真实格式返回（.png 里装着 HEIC 时浏览器解不开，后端会转成 JPEG）
+const fileViewUrl = computed(() => withCode(`/api/public/shares/${token}/view`))
 
 async function loadInfo() {
   try {

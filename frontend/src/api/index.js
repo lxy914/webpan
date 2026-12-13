@@ -40,6 +40,11 @@ export function contentUrl(path) {
   return `/api/fs/content?path=${encodeURIComponent(path)}`
 }
 
+// 图片查看专用：后端按文件真实格式决定原样返回还是转成 JPEG（HEIC/TIFF 浏览器解不了）
+export function viewUrl(path) {
+  return `/api/fs/view?path=${encodeURIComponent(path)}`
+}
+
 export function downloadUrl(path) {
   return `/api/fs/download?path=${encodeURIComponent(path)}`
 }

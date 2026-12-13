@@ -1,5 +1,6 @@
 package com.liuxy.webpan.fs;
 
+import com.liuxy.webpan.media.ImagePreviewService;
 import com.liuxy.webpan.media.ThumbnailService;
 import com.liuxy.webpan.storage.VirtualPathResolver;
 import jakarta.servlet.http.HttpServletResponse;
@@ -31,12 +32,14 @@ public class FileController {
 
     private final FileService fileService;
     private final ThumbnailService thumbnailService;
+    private final ImagePreviewService imagePreviewService;
     private final VirtualPathResolver resolver;
 
     public FileController(FileService fileService, ThumbnailService thumbnailService,
-                          VirtualPathResolver resolver) {
+                          ImagePreviewService imagePreviewService, VirtualPathResolver resolver) {
         this.fileService = fileService;
         this.thumbnailService = thumbnailService;
+        this.imagePreviewService = imagePreviewService;
         this.resolver = resolver;
     }
 
@@ -119,6 +122,18 @@ public class FileController {
         VirtualPathResolver.Resolved resolved = resolver.resolve(path);
         String mime = MediaTypes.mime(resolved.physical().getFileName().toString());
         FileResponses.write(resolved.physical(), mime, true, range, response);
+    }
+
+    /**
+     * 图片在线查看：按文件真实格式决定原样输出还是转成 JPEG，
+     * 用于解决“扩展名骗人 / 浏览器不解 HEIC”导致点开原图空白。
+     */
+    @GetMapping("/view")
+    public ResponseEntity<Resource> view(@RequestParam String path,
+                                         @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false)
+                                         String ifNoneMatch) {
+        VirtualPathResolver.Resolved resolved = resolver.resolve(path);
+        return imagePreviewService.view(resolved.physical(), path, ifNoneMatch);
     }
 
     @GetMapping("/subtitle")

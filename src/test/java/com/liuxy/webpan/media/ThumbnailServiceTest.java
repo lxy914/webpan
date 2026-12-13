@@ -103,6 +103,20 @@ class ThumbnailServiceTest {
         assertThat(ImageIO.read(large.toFile()).getWidth()).as("源图不足时不放大").isEqualTo(1200);
     }
 
+    /** 全尺寸档（w=0）：不缩尺寸、只转格式，用于浏览器解不了的图片看原图 */
+    @Test
+    void fullSizeRequestKeepsDimensions() throws Exception {
+        writeJpeg("big.jpg", 1200, 900);
+        String vp = virtualRoot + "/big.jpg";
+
+        Path full = thumbnails.thumbnail(vp, ThumbnailService.FULL_SIZE);
+        assertThat(full).as("全尺寸与 400 档是两个缓存条目").isNotEqualTo(thumbnails.thumbnail(vp, 400));
+
+        BufferedImage image = ImageIO.read(full.toFile());
+        assertThat(image.getWidth()).isEqualTo(1200);
+        assertThat(image.getHeight()).isBetween(897, 903);
+    }
+
     @Test
     void failureIsCachedAndRetriedAfterTtl() throws Exception {
         Files.write(root.resolve("broken.jpg"), new byte[]{1, 2, 3, 4, 5, 6, 7});

@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -193,6 +194,30 @@ class MediaScannerTest {
 
         assertThat(indexExists("idx_media_mount_rel")).as("ddl-auto=update 不会建 unique 索引，需迁移补上").isTrue();
         assertThat(indexExists("idx_media_dir_mount_rel")).isTrue();
+    }
+
+    /**
+     * 扩展名会说谎（扫到的库里有 .png 其实是 HEIC），mime_type 必须按魔数写，
+     * 否则 /api/fs/view 会误判成“浏览器能解”而直接给原图，点开仍是一片空白。
+     */
+    @Test
+    void mimeTypeComesFromMagicBytesNotExtension() throws Exception {
+        byte[] heic = new byte[64];
+        System.arraycopy(new byte[]{0, 0, 0, 0x1c, 'f', 't', 'y', 'p'}, 0, heic, 0, 8);
+        System.arraycopy("heic".getBytes(), 0, heic, 8, 4);
+        Files.write(root.resolve("comment.png"), heic);
+        Files.write(root.resolve("real.jpg"), new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 1, 2});
+
+        scan(true);
+
+        Map<String, Object> row = jdbcTemplate.queryForMap(
+                "select kind, mime_type, meta_version from media_item where rel_path = '/comment.png'");
+        assertThat(row.get("mime_type")).isEqualTo("image/heic");
+        assertThat(row.get("kind")).isEqualTo("image");
+        assertThat(row.get("meta_version")).isEqualTo(MediaMetadataReader.READER_VERSION);
+        assertThat(jdbcTemplate.queryForObject(
+                "select mime_type from media_item where rel_path = '/real.jpg'", String.class))
+                .isEqualTo("image/jpeg");
     }
 
     /**

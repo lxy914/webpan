@@ -15,6 +15,7 @@ import com.drew.metadata.mp4.Mp4Directory;
 import com.drew.metadata.mp4.media.Mp4VideoDirectory;
 import com.drew.metadata.png.PngDirectory;
 import com.drew.metadata.webp.WebpDirectory;
+import com.liuxy.webpan.fs.MediaTypes;
 import com.liuxy.webpan.media.FfprobeReader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,7 +51,7 @@ public class MediaMetadataReader {
     private static final Logger log = LoggerFactory.getLogger(MediaMetadataReader.class);
 
     /** 元数据取值逻辑版本，与 media_item.meta_version 对应 */
-    public static final int READER_VERSION = 2;
+    public static final int READER_VERSION = 3;
 
     /**
      * 宽松解析：容忍缺秒（{@code 2023:01:28 15:53}）、只有日期（{@code 2023:01:28}）、
@@ -92,7 +93,7 @@ public class MediaMetadataReader {
 
     /** orientation: EXIF 方向值 1-8（取自 IFD0；缩略图由 ffmpeg 自动转正）；takenAt 必有值 */
     public record Meta(LocalDateTime takenAt, String source, Integer width, Integer height,
-                       Long durationMs, Integer orientation) {
+                       Long durationMs, Integer orientation, String mime) {
     }
 
     private final FfprobeReader ffprobe;
@@ -110,6 +111,8 @@ public class MediaMetadataReader {
         Integer orientation = null;
 
         Metadata metadata = null;
+        // 扩展名不可信（本库 14 个 .png 实为 HEIC、16 个 .jpg 实为 PNG），按魔数定真实格式
+        String sniffedMime = MediaTypes.sniffMime(file);
         try {
             metadata = ImageMetadataReader.readMetadata(file.toFile());
         } catch (Exception e) {
@@ -177,7 +180,7 @@ public class MediaMetadataReader {
             takenAt = fallback;
             source = "mtime";
         }
-        return new Meta(takenAt, source, positive(width), positive(height), durationMs, orientation);
+        return new Meta(takenAt, source, positive(width), positive(height), durationMs, orientation, sniffedMime);
     }
 
     /* ------------------------------------------------------------ 图片时间 */

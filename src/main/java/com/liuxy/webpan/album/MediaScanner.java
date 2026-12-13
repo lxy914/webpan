@@ -557,7 +557,7 @@ public class MediaScanner {
             return metadataReader.read(f.path(), f.kind(), f.modified());
         } catch (Exception e) {
             log.debug("读取媒体元数据失败: {} ({})", f.path(), e.getMessage());
-            return new MediaMetadataReader.Meta(f.modified(), "mtime", null, null, null, null);
+            return new MediaMetadataReader.Meta(f.modified(), "mtime", null, null, null, null, null);
         }
     }
 
@@ -567,9 +567,9 @@ public class MediaScanner {
             return future.get();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return new MediaMetadataReader.Meta(f.modified(), "mtime", null, null, null, null);
+            return new MediaMetadataReader.Meta(f.modified(), "mtime", null, null, null, null, null);
         } catch (ExecutionException e) {
-            return new MediaMetadataReader.Meta(f.modified(), "mtime", null, null, null, null);
+            return new MediaMetadataReader.Meta(f.modified(), "mtime", null, null, null, null, null);
         }
     }
 
@@ -579,8 +579,11 @@ public class MediaScanner {
         item.setRelPath(childRel(relDir, f.name()));
         item.setParentPath(relDir);
         item.setName(f.name());
-        item.setKind(f.kind());
-        item.setMimeType(MediaTypes.mime(f.name()));
+        // 真实格式优先于扩展名：/api/fs/view 靠 mime_type 判断要不要转码，写错了就又是空白一张
+        String mime = meta.mime() != null ? meta.mime() : MediaTypes.mime(f.name());
+        String realKind = MediaTypes.kindOfMime(mime);
+        item.setKind(realKind != null ? realKind : f.kind());
+        item.setMimeType(mime);
         item.setFileSize(f.size());
         item.setFileModified(f.modified());
         LocalDateTime takenAt = meta.takenAt() == null ? f.modified() : meta.takenAt();

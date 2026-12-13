@@ -38,6 +38,10 @@ public class ThumbnailService {
     private static final int[] WIDTH_BUCKETS = {128, 240, 400, 800, 1200, 1600};
     /** 缺省宽度（与 AlbumView 一致） */
     private static final int DEFAULT_WIDTH = 400;
+    /** 特殊档位：不缩尺寸，只转格式（看原图用，上限 {@link #FULL_MAX_WIDTH}） */
+    public static final int FULL_SIZE = 0;
+    /** 全尺寸转码的宽度上限，免得 1 亿像素的图转出几十 MB */
+    private static final int FULL_MAX_WIDTH = 4096;
     /**
      * 失败负缓存有效期。坏文件/不支持的格式若不记失败，每次请求都会重新尝试，
      * 单次最长可达 40s（两次超时）；到期后重试一次，
@@ -60,7 +64,10 @@ public class ThumbnailService {
         Files.createDirectories(cacheDir);
     }
 
-    /** 返回缓存后的缩略图文件路径 */
+    /**
+     * 返回缓存后的缩略图文件路径。
+     * width 传 {@link #FULL_SIZE}（0）表示不缩尺寸、只转成 JPEG，用于浏览器解不了的格式看原图。
+     */
     public Path thumbnail(String virtualPath, int width) {
         VirtualPathResolver.Resolved resolved = resolver.resolve(virtualPath);
         Path file = resolved.physical();
@@ -134,8 +141,11 @@ public class ThumbnailService {
 
     private enum Result { DONE, FAILED, UNAVAILABLE }
 
-    /** 归一到固定宽度档位，兼做上下限限制 */
+    /** 归一到固定宽度档位，兼做上下限限制；0 是“全尺寸转码”的约定值，不参与归档 */
     private static int bucket(int width) {
+        if (width == FULL_SIZE) {
+            return FULL_SIZE;
+        }
         int w = width <= 0 ? DEFAULT_WIDTH : width;
         for (int bucket : WIDTH_BUCKETS) {
             if (w <= bucket) {
@@ -210,9 +220,10 @@ public class ThumbnailService {
         cmd.add(file.toString());
         cmd.add("-frames:v");
         cmd.add("1");
+        int target = width == FULL_SIZE ? FULL_MAX_WIDTH : width;
         cmd.add("-vf");
-        // 不放大：宽度取 min(原图宽, 档位) 并取偶（yuv420p 要求偶数宽高）；高度 -2 保持比例并取偶
-        cmd.add("scale=trunc(min(iw\\," + width + ")/2)*2:-2");
+        // 不放大：宽度取 min(原图宽, 目标) 并取偶（偶数尺寸对编码器更友好）；高度 -2 保持比例并取偶
+        cmd.add("scale=trunc(min(iw\\," + target + ")/2)*2:-2");
         cmd.add("-q:v");
         cmd.add("3");
         cmd.add(out.toString());

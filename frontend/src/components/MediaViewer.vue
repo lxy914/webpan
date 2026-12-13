@@ -48,7 +48,7 @@
       <img
         v-if="current.kind === 'image'"
         :key="current.path || current.relativePath"
-        :src="contentSrc(current)"
+        :src="imageSrc(current)"
         alt=""
       />
       <video
@@ -133,7 +133,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import api, { contentUrl, downloadUrl, formatBytes, formatDateTime, formatDuration } from '../api'
+import api, { contentUrl, downloadUrl, formatBytes, formatDateTime, formatDuration, viewUrl } from '../api'
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
@@ -177,6 +177,21 @@ function contentSrc(item) {
     return url
   }
   return item.contentUrl || contentUrl(key)
+}
+
+/**
+ * 图片走 /view：后端会嗅探真实格式。
+ * 扩展名会说谎（扫到的库里有 .png 其实是 HEIC），而 Chromium/Firefox 不解 HEIC，
+ * 直接指原文件就是“缩略图正常、点开放大一片空白”。
+ */
+function imageSrc(item) {
+  const key = item.path || item.relativePath || ''
+  if (props.publicToken) {
+    let url = `/api/public/shares/${props.publicToken}/view?path=${encodeURIComponent(key)}`
+    if (props.publicCode) url += `&code=${encodeURIComponent(props.publicCode)}`
+    return url
+  }
+  return viewUrl(key)
 }
 
 function download() {

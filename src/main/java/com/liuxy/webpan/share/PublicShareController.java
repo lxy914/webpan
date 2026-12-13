@@ -3,6 +3,7 @@ package com.liuxy.webpan.share;
 import com.liuxy.webpan.fs.FileResponses;
 import com.liuxy.webpan.fs.FileService;
 import com.liuxy.webpan.fs.MediaTypes;
+import com.liuxy.webpan.media.ImagePreviewService;
 import com.liuxy.webpan.media.ThumbnailService;
 import com.liuxy.webpan.storage.VirtualPathResolver;
 import jakarta.servlet.http.HttpServletResponse;
@@ -34,12 +35,14 @@ public class PublicShareController {
     private final ShareService shareService;
     private final ThumbnailService thumbnailService;
     private final FileService fileService;
+    private final ImagePreviewService imagePreviewService;
 
     public PublicShareController(ShareService shareService, ThumbnailService thumbnailService,
-                                 FileService fileService) {
+                                 FileService fileService, ImagePreviewService imagePreviewService) {
         this.shareService = shareService;
         this.thumbnailService = thumbnailService;
         this.fileService = fileService;
+        this.imagePreviewService = imagePreviewService;
     }
 
     /**
@@ -116,6 +119,19 @@ public class PublicShareController {
                 .contentType(MediaType.IMAGE_JPEG)
                 .cacheControl(CacheControl.maxAge(Duration.ofDays(7)).cachePrivate())
                 .body(new FileSystemResource(file));
+    }
+
+    /** 图片在线查看，与 /api/fs/view 同逻辑（浏览器解不了的格式走转码） */
+    @GetMapping("/{token}/view")
+    public ResponseEntity<Resource> view(@PathVariable String token,
+                                        @RequestParam(required = false) String path,
+                                        @RequestParam(required = false) String code,
+                                        @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false)
+                                        String ifNoneMatch) {
+        Share share = shareService.requireValid(token);
+        shareService.verifyCode(share, code);
+        VirtualPathResolver.Resolved resolved = shareService.resolveShareTarget(share, path);
+        return imagePreviewService.view(resolved.physical(), toVirtualPath(share, resolved), ifNoneMatch);
     }
 
     private String toVirtualPath(Share share, VirtualPathResolver.Resolved resolved) {
