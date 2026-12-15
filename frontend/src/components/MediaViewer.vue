@@ -3,6 +3,20 @@
     <div class="viewer-topbar">
       <span class="viewer-title">{{ current.name }}</span>
       <div class="viewer-actions">
+        <span v-if="current.kind === 'image'" class="viewer-zoom">
+          <el-button text :disabled="scale <= MIN_SCALE" @click="zoomStep(-1)">
+            <el-icon><ZoomOut /></el-icon>
+          </el-button>
+          <button type="button" class="zoom-percent" title="适应屏幕" @click="fitScreen">
+            {{ zoomPercent }}%
+          </button>
+          <el-button text :disabled="scale >= MAX_SCALE" @click="zoomStep(1)">
+            <el-icon><ZoomIn /></el-icon>
+          </el-button>
+          <el-button text title="原始大小 1:1" @click="actualSize">
+            <el-icon><ScaleToOriginal /></el-icon>
+          </el-button>
+        </span>
         <el-switch
           v-if="current.kind === 'video' && !publicToken"
           v-model="autoplayNext"
@@ -45,12 +59,28 @@
       <button v-if="index > 0" class="viewer-nav prev" @click.stop="prev">
         <el-icon><ArrowLeft /></el-icon>
       </button>
-      <img
+      <div
         v-if="current.kind === 'image'"
-        :key="current.path || current.relativePath"
-        :src="imageSrc(current)"
-        alt=""
-      />
+        ref="stageEl"
+        class="viewer-stage"
+        :class="{ zoomable: scale > MIN_SCALE, dragging }"
+        @wheel.prevent="onWheel"
+        @dblclick="onDblClick"
+        @pointerdown="onPointerDown"
+        @pointermove="onPointerMove"
+        @pointerup="onPointerUp"
+        @pointercancel="onPointerUp"
+      >
+        <img
+          ref="imgEl"
+          :key="current.path || current.relativePath"
+          :src="imageSrc(current)"
+          :style="imageStyle"
+          draggable="false"
+          alt=""
+          @load="computeFit"
+        />
+      </div>
       <video
         v-else-if="current.kind === 'video'"
         ref="mediaEl"
@@ -137,6 +167,12 @@ import api, { contentUrl, downloadUrl, formatBytes, formatDateTime, formatDurati
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
+/** 图片缩放范围：1 = 适应屏幕（不变换），最大放大到适应尺寸的 8 倍 */
+const MIN_SCALE = 1
+const MAX_SCALE = 8
+/** 双击放大到的倍数 */
+const DBLCLICK_SCALE = 2.5
+
 const props = defineProps({
   items: { type: Array, default: () => [] },
   startIndex: { type: Number, default: 0 },
@@ -153,7 +189,30 @@ const mediaEl = ref(null)
 const rate = ref(Number(localStorage.getItem('webpan_rate')) || 1)
 const autoplayNext = ref(localStorage.getItem('webpan_autonext') !== '0')
 
+// ---- 图片缩放与拖动 ----
+const stageEl = ref(null)
+const imgEl = ref(null)
+/** 相对“适应屏幕”尺寸的倍数 */
+const scale = ref(MIN_SCALE)
+const tx = ref(0)
+const ty = ref(0)
+/** 适应屏幕时的显示像素 / 原图像素，用于换算百分比与 1:1 */
+const fitRatio = ref(1)
+const dragging = ref(false)
+/** 当前按下的指针（支持双指捻合） */
+const pointers = new Map()
+let dragState = null
+let pinchState = null
+
+const zoomPercent = computed(() => Math.max(1, Math.round(scale.value * fitRatio.value * 100)))
+const imageStyle = computed(() => ({
+  transform: `translate3d(${tx.value}px, ${ty.value}px, 0) scale(${scale.value})`
+}))
+
 watch(index, () => {
+  resetView()
+  // 换图后等新的 load 事件重新测量，避免沿用上一张的百分比
+  fitRatio.value = 1
   if (props.visible) emit('change', current.value)
 })
 
@@ -163,6 +222,7 @@ watch(
     if (v) {
       index.value = props.startIndex
       detailVisible.value = false
+      resetView()
     }
   }
 )
@@ -192,6 +252,166 @@ function imageSrc(item) {
     return url
   }
   return viewUrl(key)
+}
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value))
+}
+
+/** 记录“适应屏幕”时图片的显示比例，百分比与 1:1 都靠它换算 */
+function computeFit() {
+  const img = imgEl.value
+  if (!img || !img.naturalWidth || !img.clientWidth) return
+  fitRatio.value = img.clientWidth / img.naturalWidth
+  clampPan()
+}
+
+function resetView() {
+  scale.value = MIN_SCALE
+  tx.value = 0
+  ty.value = 0
+  dragging.value = false
+  dragState = null
+  pinchState = null
+  pointers.clear()
+}
+
+/** 限制平移到图片边界内：图片比舞台小的方向不允许拖动 */
+function clampPan() {
+  const stage = stageEl.value
+  const img = imgEl.value
+  if (!stage || !img) return
+  const maxX = Math.max(0, (img.clientWidth * scale.value - stage.clientWidth) / 2)
+  const maxY = Math.max(0, (img.clientHeight * scale.value - stage.clientHeight) / 2)
+  tx.value = clamp(tx.value, -maxX, maxX)
+  ty.value = clamp(ty.value, -maxY, maxY)
+}
+
+/**
+ * 以屏幕焦点（不传则围绕中心）缩放：焦点下的画面保持不动，
+ * 否则滚轮/双击放大后看到的位置会跑出视野。
+ */
+function applyScale(next, focusX, focusY) {
+  const stage = stageEl.value
+  if (!stage) return
+  const target = clamp(next, MIN_SCALE, MAX_SCALE)
+  const k = target / scale.value
+  if (Math.abs(k - 1) < 0.001) return
+  let dx = 0
+  let dy = 0
+  if (focusX != null && focusY != null) {
+    const rect = stage.getBoundingClientRect()
+    dx = focusX - (rect.left + rect.width / 2)
+    dy = focusY - (rect.top + rect.height / 2)
+  }
+  tx.value = tx.value + (dx - tx.value) * (1 - k)
+  ty.value = ty.value + (dy - ty.value) * (1 - k)
+  scale.value = target
+  clampPan()
+}
+
+function fitScreen() {
+  resetView()
+}
+
+/** 1:1 显示：把缩放倍率换算成原图像素尺寸 */
+function actualSize() {
+  if (!fitRatio.value) return
+  applyScale(1 / fitRatio.value, null, null)
+}
+
+function zoomStep(direction) {
+  const rect = stageEl.value?.getBoundingClientRect()
+  const cx = rect ? rect.left + rect.width / 2 : null
+  const cy = rect ? rect.top + rect.height / 2 : null
+  applyScale(scale.value * (direction > 0 ? 1.4 : 1 / 1.4), cx, cy)
+}
+
+function onWheel(event) {
+  if (!imgEl.value) return
+  // deltaMode: 0 像素、1 行、2 页；触控板捻合也会发 wheel（带 ctrlKey）
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1
+  const delta = event.deltaY * unit
+  applyScale(scale.value * Math.exp(-delta * 0.0015), event.clientX, event.clientY)
+}
+
+/** 双击：适应屏幕时放大约 2.5 倍，已放大则还原 */
+function onDblClick(event) {
+  if (scale.value > MIN_SCALE) {
+    resetView()
+    return
+  }
+  applyScale(DBLCLICK_SCALE, event.clientX, event.clientY)
+}
+
+function distance(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y)
+}
+
+function onPointerDown(event) {
+  if (event.pointerType === 'mouse' && event.button !== 0) return
+  try {
+    stageEl.value?.setPointerCapture(event.pointerId)
+  } catch (e) {
+    // 个别浏览器对已释放的指针会抛错，不影响后续手势
+  }
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+  if (pointers.size === 2) {
+    // 第二根手指按下：从拖动切成捻合缩放
+    dragState = null
+    const [a, b] = [...pointers.values()]
+    pinchState = {
+      dist: distance(a, b),
+      scale: scale.value,
+      tx: tx.value,
+      ty: ty.value
+    }
+  } else if (pointers.size === 1 && scale.value > MIN_SCALE) {
+    dragState = { startX: event.clientX, startY: event.clientY, tx: tx.value, ty: ty.value }
+    dragging.value = true
+  }
+}
+
+function onPointerMove(event) {
+  if (!pointers.has(event.pointerId)) return
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY })
+  if (pinchState && pointers.size === 2) {
+    const [a, b] = [...pointers.values()]
+    const stage = stageEl.value
+    const dist = distance(a, b)
+    if (!stage || dist <= 0 || pinchState.dist <= 0) return
+    const target = clamp(pinchState.scale * (dist / pinchState.dist), MIN_SCALE, MAX_SCALE)
+    const rect = stage.getBoundingClientRect()
+    const k = target / pinchState.scale
+    const dx = (a.x + b.x) / 2 - (rect.left + rect.width / 2)
+    const dy = (a.y + b.y) / 2 - (rect.top + rect.height / 2)
+    tx.value = pinchState.tx + (dx - pinchState.tx) * (1 - k)
+    ty.value = pinchState.ty + (dy - pinchState.ty) * (1 - k)
+    scale.value = target
+    clampPan()
+    return
+  }
+  if (dragState) {
+    tx.value = dragState.tx + (event.clientX - dragState.startX)
+    ty.value = dragState.ty + (event.clientY - dragState.startY)
+    clampPan()
+  }
+}
+
+function onPointerUp(event) {
+  pointers.delete(event.pointerId)
+  if (pointers.size < 2) pinchState = null
+  if (pointers.size === 0) {
+    dragState = null
+    dragging.value = false
+    return
+  }
+  // 双指松开后剩下的手指继续拖动
+  const [rest] = [...pointers.values()]
+  if (scale.value > MIN_SCALE) {
+    dragState = { startX: rest.x, startY: rest.y, tx: tx.value, ty: ty.value }
+    dragging.value = true
+  }
 }
 
 function download() {
@@ -318,15 +538,101 @@ function onKey(event) {
   if (event.key === 'Escape') emit('close')
   else if (event.key === 'ArrowLeft') prev()
   else if (event.key === 'ArrowRight') next()
+  else if (current.value?.kind === 'image') {
+    if (event.key === '+' || event.key === '=') zoomStep(1)
+    else if (event.key === '-' || event.key === '_') zoomStep(-1)
+    else if (event.key === '0') fitScreen()
+  }
 }
 
-onMounted(() => window.addEventListener('keydown', onKey))
-onUnmounted(() => window.removeEventListener('keydown', onKey))
+function onResize() {
+  computeFit()
+  clampPan()
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKey)
+  window.addEventListener('resize', onResize)
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('resize', onResize)
+})
 </script>
 
 <style scoped>
 .viewer-topbar :deep(.el-switch__label) {
   color: #dfe4ea;
+}
+
+.viewer-zoom {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.viewer-zoom :deep(.el-button) {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin-left: 0;
+  color: #dfe4ea;
+}
+
+.viewer-zoom :deep(.el-button.is-disabled) {
+  color: #64707f;
+}
+
+.viewer-zoom .zoom-percent {
+  min-width: 46px;
+  border: none;
+  background: none;
+  color: #dfe4ea;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 2px;
+  cursor: pointer;
+}
+
+.viewer-zoom .zoom-percent:hover {
+  color: #fff;
+  text-decoration: underline;
+}
+
+.viewer-stage {
+  flex: 1;
+  align-self: stretch;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  /* 交给指针事件自己处理：否则移动端双指会触发页面级缩放 */
+  touch-action: none;
+  user-select: none;
+}
+
+.viewer-stage img {
+  will-change: transform;
+}
+
+.viewer-stage.zoomable {
+  cursor: grab;
+}
+
+.viewer-stage.dragging {
+  cursor: grabbing;
+}
+
+.viewer-stage.zoomable img {
+  cursor: inherit;
+}
+
+@media (max-width: 640px) {
+  /* 窄屏按钮太挤，双指捻合/双击已经够用 */
+  .viewer-zoom {
+    display: none;
+  }
 }
 
 .viewer-unsupported {
