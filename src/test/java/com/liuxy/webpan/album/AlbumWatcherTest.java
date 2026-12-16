@@ -51,7 +51,7 @@ class AlbumWatcherTest {
 
     private static WebpanProperties props(boolean enabled, int maxDirs) {
         return new WebpanProperties("./target/watcher-unused", new WebpanProperties.Auth("admin", 5, 5), "ffmpeg",
-                false, false, 600_000L, true, 720, 0, false, 30, 4, 0, enabled, maxDirs,
+                false, false, 600_000L, true, 720, 0, false, 4, 0, enabled, maxDirs,
                 4_194_304L);
     }
 

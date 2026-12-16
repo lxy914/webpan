@@ -90,7 +90,7 @@ class ThumbnailCacheSweeperTest {
     private ThumbnailCacheSweeper sweeper(int maxMb) {
         return new ThumbnailCacheSweeper(new WebpanProperties(data.toString(),
                 new WebpanProperties.Auth("admin", 5, 5), "ffmpeg",
-                false, false, 600_000L, true, 720, 0, false, 30, 4, maxMb, false, 100,
+                false, false, 600_000L, true, 720, 0, false, 4, maxMb, false, 100,
                 4_194_304L));
     }
 

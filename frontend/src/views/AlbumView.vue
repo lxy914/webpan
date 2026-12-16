@@ -665,7 +665,7 @@ async function deleteSelected() {
   if (targets.length === 0 || deleting.value) return
   try {
     await ElMessageBox.confirm(
-      `确定删除选中的 ${targets.length} 项？文件会移入回收站，可在回收站还原。`,
+      `确定删除选中的 ${targets.length} 项？删除后无法恢复。`,
       '删除确认',
       { type: 'warning', confirmButtonText: '删除', confirmButtonClass: 'el-button--danger' }
     )

@@ -12,13 +12,12 @@
 - **全盘搜索**：按文件名搜索（限深度与超时保护）
 - **在线预览**：图片、视频、音频、PDF（内嵌）、文本/代码；图片自动生成缩略图（含 WebP）
 - **打包下载**：多选或整目录 zip 打包（UTF-8 文件名）
-- **回收站**：删除默认软删除，保留 30 天后自动清理，可随时还原或彻底删除
 
 ### 相册
 - 自动扫描挂载目录中的图片与视频，按拍摄时间生成时间线（图片：EXIF → 文件名 → 修改时间；视频：容器元数据 → 文件名 → 修改时间，规则见下）
 - 按日 / 月 / 年分组，支持挂载筛选、跳到指定月份（服务端锚点定位，无需预先加载）、缩略图大小三档切换
 - 浏览位置记忆：重新进入相册从上次查看的位置继续，向上滚动自动加载更新的照片
-- 支持选择模式，单选 / 多选批量删除（移入回收站）
+- 支持选择模式，单选 / 多选批量删除
 - 增量扫描：按**目录指纹**（目录 mtime + 条目数）跳过未变更目录，每 10 分钟的定时扫描在无事发生时只做少量 readdir、**零数据库写入**；外部拷贝进目录的文件自动进相册
 - 目录监听（WatchService）：外部拷入 / 删除 / 改名的照片不等定时轮次就进相册；网络盘收不到事件时自动退回定时扫描
 - 就地覆盖同名文件不会更新目录 mtime，因此由目录监听、周期性全量核对（默认 12 小时）或挂载页的“全量重扫”兜底
@@ -56,7 +55,7 @@
 ### 安全与运维
 - 单用户密码登录（Session），常量时间比较
 - 登录失败限流：同一 IP 连续失败 5 次后锁定 5 分钟
-- 回收站 / 上传会话定时清理
+- 上传会话定时清理
 - OpenAPI 文档：`/swagger-ui.html`
 
 ## 技术栈
@@ -95,7 +94,7 @@ mvn spring-boot:run
 
 访问 `http://localhost:8080`，默认密码 `admin`（请务必修改）。
 
-数据（SQLite 数据库、缩略图、回收站、上传临时文件）默认保存在用户主目录下的 `.webpan` 文件夹，例如 `C:\Users\liuxi\.webpan`；可通过 `--webpan.data-dir` 覆盖。
+数据（SQLite 数据库、缩略图、上传临时文件）默认保存在用户主目录下的 `.webpan` 文件夹，例如 `C:\Users\liuxi\.webpan`；可通过 `--webpan.data-dir` 覆盖。
 
 首次启动后：
 
@@ -126,7 +125,7 @@ Windows 下可用 `Start-Process -WindowStyle Hidden` 启动，或使用 WinSW /
 
 | 配置 | 默认值 | 说明 |
 |---|---|---|
-| `webpan.data-dir` | `~/.webpan` | 数据目录（Windows 为 `C:\Users\<用户名>\.webpan`）：SQLite、缩略图、回收站、上传临时文件 |
+| `webpan.data-dir` | `~/.webpan` | 数据目录（Windows 为 `C:\Users\<用户名>\.webpan`）：SQLite、缩略图、上传临时文件 |
 | `webpan.auth.password` | `admin` | 登录密码（**部署前必须修改**） |
 | `webpan.auth.max-failures` | `5` | 连续登录失败多少次后锁定 |
 | `webpan.auth.lock-minutes` | `5` | 锁定时长（分钟） |
@@ -142,7 +141,6 @@ Windows 下可用 `Start-Process -WindowStyle Hidden` 启动，或使用 WinSW /
 | `webpan.thumbnail-cache-max-mb` | `4096` | 缩略图缓存占用上限（MB），超出后整桶淘汰最旧目录；`0` 不限制 |
 | `webpan.album-watch` | `true` | 监听挂载目录变更，外部文件不等定时轮次即入相册 |
 | `webpan.album-watch-max-dirs` | `20000` | 每个挂载最多监听的目录数（每目录一个 WatchService key） |
-| `webpan.recycle-retention-days` | `30` | 回收站保留天数 |
 | `webpan.upload-chunk-size` | `4194304` | 分块上传块大小（字节，最小 1MB） |
 
 Spring Boot 支持通过环境变量覆盖，例如 `WEBPAN_AUTH_PASSWORD`、`WEBPAN_DATA_DIR`。
@@ -156,7 +154,7 @@ webpan/
 │       ├── api/                  # axios 封装与 URL 工具
 │       ├── components/           # 缩略图、媒体查看器、目录选择器
 │       ├── layout/               # 侧边栏布局
-│       └── views/                # 登录、文件、相册、挂载、分享、回收站
+│       └── views/                # 登录、文件、相册、挂载、分享
 ├── src/main/java/com/liuxy/webpan/
 │   ├── album/                    # 相册扫描、媒体索引、目录指纹、定时任务
 │   ├── auth/                     # 登录与失败限流、Bearer 令牌
@@ -166,7 +164,6 @@ webpan/
 │   ├── media/                    # 缩略图生成
 │   ├── mount/                    # 挂载管理
 │   ├── playback/                 # 播放进度
-│   ├── recycle/                  # 回收站
 │   ├── share/                    # 分享（含公开访问接口）
 │   ├── storage/                  # VirtualPathResolver
 │   └── upload/                   # 分块上传会话

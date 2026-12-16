@@ -779,7 +779,7 @@ async function remove(row) {
   const extra = row.directory ? '及其中全部内容' : ''
   try {
     await ElMessageBox.confirm(
-      `确定删除「${row.name}」${extra}？文件会移入回收站，可在回收站还原。`,
+      `确定删除「${row.name}」${extra}？删除后无法恢复。`,
       '删除确认',
       { type: 'warning', confirmButtonText: '删除', confirmButtonClass: 'el-button--danger' }
     )
@@ -788,7 +788,7 @@ async function remove(row) {
   }
   try {
     await api.delete('/fs', { params: { path: row.path } })
-    ElMessage.success('已移入回收站')
+    ElMessage.success('已删除')
     refreshAfterMutation()
   } catch (e) {
     // 已提示
@@ -800,7 +800,7 @@ async function batchDelete() {
   if (targets.length === 0) return
   try {
     await ElMessageBox.confirm(
-      `确定删除选中的 ${targets.length} 项？文件会移入回收站，可在回收站还原。`,
+      `确定删除选中的 ${targets.length} 项？删除后无法恢复。`,
       '批量删除',
       { type: 'warning', confirmButtonText: '删除', confirmButtonClass: 'el-button--danger' }
     )

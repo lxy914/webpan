@@ -26,8 +26,6 @@ public record WebpanProperties(
         @DefaultValue("2000") int albumPregenerateLimit,
         /* 扫描完成后预生成缩略图（使用单线程池，避免首屏白块） */
         @DefaultValue("true") boolean albumPregenerateThumbnails,
-        /* 回收站保留天数 */
-        @DefaultValue("30") int recycleRetentionDays,
         /* 缩略图生成并发许可数 */
         @DefaultValue("4") int thumbnailConcurrency,
         /* 缩略图缓存占用上限（MB），超出后逐批淘汰最旧的目录桶；0 表示不限制 */
@@ -78,9 +76,6 @@ public record WebpanProperties(
         if (albumPregenerateLimit < 0) {
             albumPregenerateLimit = 0;
         }
-        if (recycleRetentionDays <= 0) {
-            recycleRetentionDays = 30;
-        }
         if (thumbnailConcurrency <= 0) {
             thumbnailConcurrency = 4;
         }
@@ -97,10 +92,6 @@ public record WebpanProperties(
 
     public Path dataPath() {
         return Path.of(dataDir).toAbsolutePath().normalize();
-    }
-
-    public Path recyclePath() {
-        return dataPath().resolve("recycle");
     }
 
     public Path uploadsPath() {

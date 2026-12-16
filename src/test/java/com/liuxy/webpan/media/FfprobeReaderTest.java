@@ -75,7 +75,7 @@ class FfprobeReaderTest {
 
     private static WebpanProperties props(String ffmpegPath) {
         return new WebpanProperties("", null, ffmpegPath, true, false, 600_000, true, 720,
-                0, false, 30, 4, 0, false, 100, 4_194_304);
+                0, false, 4, 0, false, 100, 4_194_304);
     }
 
     private static boolean ffmpegAvailable() {

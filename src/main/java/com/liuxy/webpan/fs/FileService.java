@@ -4,7 +4,6 @@ import com.liuxy.webpan.album.MediaItemRepository;
 import com.liuxy.webpan.album.MediaScanner;
 import com.liuxy.webpan.common.ApiException;
 import com.liuxy.webpan.mount.Mount;
-import com.liuxy.webpan.recycle.RecycleService;
 import com.liuxy.webpan.storage.VirtualPathResolver;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
@@ -22,6 +21,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -39,7 +39,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * 虚拟目录之上的文件操作：列表、上传、下载、重命名、移动、删除（回收站）、打包、搜索。
+ * 虚拟目录之上的文件操作：列表、上传、下载、重命名、移动、删除、打包、搜索。
  * 所有操作都经过挂载点解析与越界校验。
  */
 @Service
@@ -50,14 +50,12 @@ public class FileService {
     private final VirtualPathResolver resolver;
     private final MediaItemRepository mediaItemRepository;
     private final MediaScanner mediaScanner;
-    private final RecycleService recycleService;
 
     public FileService(VirtualPathResolver resolver, MediaItemRepository mediaItemRepository,
-                       MediaScanner mediaScanner, RecycleService recycleService) {
+                       MediaScanner mediaScanner) {
         this.resolver = resolver;
         this.mediaItemRepository = mediaItemRepository;
         this.mediaScanner = mediaScanner;
-        this.recycleService = recycleService;
     }
 
     public record FileEntry(String name, String path, boolean directory, long size,
@@ -128,20 +126,39 @@ public class FileService {
         }
     }
 
-    /** 删除移入回收站（可还原），同步清理相册索引 */
+    /** 直接物理删除（目录递归删除），同步清理相册索引 */
     public void delete(String virtualPath) {
         VirtualPathResolver.Resolved resolved = resolver.resolve(virtualPath);
         if ("/".equals(resolved.relPath())) {
             throw ApiException.badRequest("不能删除挂载根目录");
         }
         Path target = resolved.physical();
-        if (!Files.exists(target)) {
+        if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             throw ApiException.notFound("文件不存在");
         }
-        recycleService.moveToRecycle(resolved.mount(), resolved.relPath(), target);
+        deleteRecursively(target);
         mediaItemRepository.deleteByPathOrChildren(resolved.mount().getId(),
                 resolved.relPath(), resolved.relPath() + "/%");
-        log.info("删除到回收站: {}", virtualPath);
+        log.info("已删除: {}", virtualPath);
+    }
+
+    /** 递归物理删除；不跟随符号链接，链接本身被删除 */
+    private static void deleteRecursively(Path target) {
+        try {
+            if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+                List<Path> paths;
+                try (Stream<Path> stream = Files.walk(target)) {
+                    paths = stream.sorted(Comparator.reverseOrder()).toList();
+                }
+                for (Path p : paths) {
+                    Files.deleteIfExists(p);
+                }
+            } else {
+                Files.deleteIfExists(target);
+            }
+        } catch (IOException e) {
+            throw new ApiException(HttpStatus.INTERNAL_SERVER_ERROR, "删除失败: " + e.getMessage());
+        }
     }
 
     public void mkdir(String parentVp, String name) {

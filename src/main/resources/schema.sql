@@ -65,17 +65,6 @@ create table if not exists share (
     download_count bigint not null
 );
 
-create table if not exists recycle_item (
-    id integer primary key,
-    mount_id bigint not null,
-    rel_path varchar(1024) not null,
-    name varchar(512) not null,
-    directory boolean not null,
-    size bigint not null,
-    deleted_at timestamp not null,
-    recycle_path varchar(512) not null
-);
-
 create table if not exists upload_session (
     id varchar(32) primary key,
     dir_virtual_path varchar(1024) not null,
@@ -107,6 +96,5 @@ create table if not exists playback_progress (
 -- the parent_path column to databases created by very old versions.
 
 create index if not exists idx_media_taken on media_item (taken_at, id);
-create index if not exists idx_recycle_deleted on recycle_item (deleted_at);
 create index if not exists idx_upload_lookup on upload_session (dir_virtual_path, file_name, file_size);
 create index if not exists idx_playback_path on playback_progress (virtual_path);
