@@ -11,9 +11,13 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
 
 /**
  * 图片“查看原图”用的响应组装。
@@ -57,24 +61,34 @@ public class ImagePreviewService {
 
         if (image && !MediaTypes.browserDecodableImage(mime)) {
             Path jpeg = thumbnailService.thumbnail(virtualPath, ThumbnailService.FULL_SIZE);
-            return ResponseEntity.ok()
-                    .eTag(quoted(etag))
-                    .contentType(MediaType.IMAGE_JPEG)
-                    .cacheControl(CACHE)
-                    .body(new FileSystemResource(jpeg));
+            return okWithEtag(etag, MediaType.IMAGE_JPEG).body(new FileSystemResource(jpeg));
         }
-        return ResponseEntity.ok()
-                .eTag(quoted(etag))
-                .contentType(safeType(mime))
-                .cacheControl(CACHE)
-                .body(new FileSystemResource(physical));
+        return okWithEtag(etag, safeType(mime)).body(new FileSystemResource(physical));
     }
 
-    /** 尺寸 + 修改时间，够便宜也够灵敏：足以覆盖“同路径文件被替换” */
+    /** 200 响应：有 ETag 才设置（文件属性读不到时不写空值） */
+    private static ResponseEntity.BodyBuilder okWithEtag(String etag, MediaType type) {
+        ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
+                .contentType(type)
+                .cacheControl(CACHE);
+        if (etag != null) {
+            builder.eTag(quoted(etag));
+        }
+        return builder;
+    }
+
+    /**
+     * 文件名 + 尺寸 + 修改时间的 MD5（32 位 hex）。
+     * 不能把文件名原样放进 ETag：响应头必须是 ISO-8859-1 可表示字符，
+     * 中文文件名会让 Tomcat 判定头非法并直接丢弃（同时每次请求打一条 WARN 堆栈）。
+     */
     private static String etagOf(Path file) {
         try {
-            return file.getFileName() + "-" + Files.size(file) + "-" + Files.getLastModifiedTime(file).toMillis();
-        } catch (IOException e) {
+            String seed = file.getFileName() + "|" + Files.size(file) + "|"
+                    + Files.getLastModifiedTime(file).toMillis();
+            MessageDigest digest = MessageDigest.getInstance("MD5");
+            return HexFormat.of().formatHex(digest.digest(seed.getBytes(StandardCharsets.UTF_8)));
+        } catch (IOException | NoSuchAlgorithmException e) {
             return null;
         }
     }
