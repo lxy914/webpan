@@ -89,8 +89,6 @@
         controls
         autoplay
         @loadedmetadata="onLoadedMeta"
-        @timeupdate="onTimeUpdate"
-        @pause="saveProgress(true)"
         @ended="onEnded"
       >
         <track
@@ -112,7 +110,6 @@
           controls
           autoplay
           @loadedmetadata="onLoadedMeta"
-          @timeupdate="onTimeUpdate"
         ></audio>
       </div>
       <div v-else class="viewer-unsupported">
@@ -163,7 +160,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import api, { contentUrl, downloadUrl, formatBytes, formatDateTime, formatDuration, viewUrl } from '../api'
+import { contentUrl, downloadUrl, formatBytes, formatDateTime, formatDuration, viewUrl } from '../api'
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
 
@@ -426,77 +423,13 @@ function download() {
   }
 }
 
-function progressKey(item) {
-  if (!item) return ''
-  const key = item.path || item.relativePath || item.name
-  return `webpan_progress:${props.publicToken ? props.publicToken + ':' : ''}${key}`
-}
-
 function onLoadedMeta() {
   const el = mediaEl.value
   if (!el) return
   el.playbackRate = rate.value
-  const item = current.value
-  if (!item) return
-  const applyProgress = (saved) => {
-    if (saved > 1 && Number.isFinite(el.duration) && saved < el.duration - 3) {
-      el.currentTime = saved
-    }
-  }
-  const local = Number(localStorage.getItem(progressKey(item)))
-  if (props.publicToken || !item.path) {
-    applyProgress(local)
-    return
-  }
-  // 服务端进度优先，间隔期内退回本地记录
-  const path = item.path
-  api
-    .get('/playback', { params: { path } })
-    .then((res) => {
-      if (current.value?.path !== path) return
-      applyProgress(Number(res.data?.positionMs) || local)
-    })
-    .catch(() => {
-      if (current.value?.path === path) applyProgress(local)
-    })
-}
-
-let lastSavedAt = 0
-
-function saveProgress(force) {
-  const el = mediaEl.value
-  if (!el || !Number.isFinite(el.duration)) return
-  const now = Date.now()
-  if (!force && now - lastSavedAt < 4000) return
-  lastSavedAt = now
-  const item = current.value
-  if (!item || el.currentTime <= 0) return
-  localStorage.setItem(progressKey(item), String(Math.floor(el.currentTime)))
-  if (props.publicToken || !item.path) return
-  api
-    .post('/playback', {
-      path: item.path,
-      positionMs: Math.round(el.currentTime * 1000),
-      durationMs: Math.round(el.duration * 1000)
-    })
-    .catch(() => {
-      // 进度同步失败不影响播放
-    })
-}
-
-function onTimeUpdate() {
-  saveProgress(false)
 }
 
 function onEnded() {
-  const item = current.value
-  if (item) {
-    localStorage.removeItem(progressKey(item))
-    if (!props.publicToken && item.path) {
-      // 看完后清除进度，下次从头播放
-      api.post('/playback', { path: item.path, positionMs: 0 }).catch(() => {})
-    }
-  }
   if (autoplayNext.value && index.value < props.items.length - 1) {
     next()
   }

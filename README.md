@@ -25,7 +25,7 @@
 - 缩略图宽度归一到固定档位，解码失败有负缓存，图片与视频统一由 ffmpeg 生成（详见“说明与限制”）
 - 图片格式以**文件魔数**为准（扩展名会说谎：本库 14 个 `.png` 实际是 HEIC），查看原图走 `/api/fs/view`，
   浏览器解不了的 HEIC/TIFF 会自动转成全尺寸 JPEG（原始文件仍可下载）
-- 查看器支持视频/音频倍速、视频连播、同名 .srt/.vtt 字幕、播放进度跨设备同步、文件详情、"打开所在目录"
+- 查看器支持视频/音频倍速、视频连播、同名 .srt/.vtt 字幕、文件详情、"打开所在目录"
 
 ### 拍摄时间取值规则
 
@@ -163,7 +163,6 @@ webpan/
 │   ├── fs/                       # 文件服务、虚拟路径、内容响应
 │   ├── media/                    # 缩略图生成
 │   ├── mount/                    # 挂载管理
-│   ├── playback/                 # 播放进度
 │   ├── share/                    # 分享（含公开访问接口）
 │   ├── storage/                  # VirtualPathResolver
 │   └── upload/                   # 分块上传会话
@@ -204,7 +203,6 @@ curl -X POST http://<server>:8080/api/auth/token \
 - 目录/搜索/缩略图/原图接口与网页端一致（见 `/swagger-ui.html`）
 - `GET /api/fs/content` 支持 HTTP Range（206），可直接用于视频拖拽播放
 - `GET /api/fs/subtitle?path=` 返回视频同目录同名 `.srt/.vtt` 字幕（统一转 WebVTT）
-- `GET/POST /api/playback` 读写播放进度（`{path, positionMs, durationMs}`），可做跨设备续播
 - `GET /api/album/items` 额外支持 `from`（`YYYY-MM` 或 ISO 时间）锚点、`fromId` 与 `direction=newer` 向上游标
 - 建议 App 端使用 HTTPS 域名访问（Android 9+ 默认禁止明文 HTTP）
 

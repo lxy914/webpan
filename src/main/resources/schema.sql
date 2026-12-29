@@ -84,17 +84,8 @@ create table if not exists api_token (
     last_used_at timestamp
 );
 
-create table if not exists playback_progress (
-    id integer primary key,
-    virtual_path varchar(1024) not null,
-    position_ms bigint not null,
-    duration_ms bigint,
-    updated_at timestamp not null
-);
-
 -- Note: idx_media_mount_parent is created by SchemaUpgrade after it has added
 -- the parent_path column to databases created by very old versions.
 
 create index if not exists idx_media_taken on media_item (taken_at, id);
 create index if not exists idx_upload_lookup on upload_session (dir_virtual_path, file_name, file_size);
-create index if not exists idx_playback_path on playback_progress (virtual_path);
