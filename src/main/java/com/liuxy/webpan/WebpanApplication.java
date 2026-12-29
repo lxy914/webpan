@@ -17,7 +17,7 @@ public class WebpanApplication {
     public static void main(String[] args) {
         SpringApplication app = new SpringApplication(WebpanApplication.class);
         // 必须在 DataSource 初始化前创建数据目录，否则 SQLite 无法打开数据库文件
-        app.addInitializers((ApplicationContextInitializer<org.springframework.context.ConfigurableApplicationContext>) ctx -> {
+        app.addInitializers(ctx -> {
             String dataDir = ctx.getEnvironment().getProperty("webpan.data-dir");
             if (dataDir == null || dataDir.isBlank()) {
                 dataDir = Path.of(System.getProperty("user.home"), ".webpan").toString();
