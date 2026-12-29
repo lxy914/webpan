@@ -43,9 +43,9 @@
       <div class="file-toolbar">
         <el-input
           v-model="keyword"
+          class="file-search"
           placeholder="搜索文件名（全盘）"
           clearable
-          style="width: 280px"
           @keyup.enter="doSearch"
           @clear="clearSearch"
         >
@@ -885,6 +885,10 @@ async function copyShareLink() {
   flex-wrap: wrap;
 }
 
+.file-search {
+  width: 280px;
+}
+
 .mount-hint {
   color: #94a3b8;
   font-size: 12px;
@@ -971,5 +975,25 @@ async function copyShareLink() {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+@media (max-width: 640px) {
+  .file-search {
+    width: 100%;
+  }
+
+  .upload-task {
+    gap: 8px;
+  }
+
+  .task-name {
+    width: 110px;
+    flex: none;
+  }
+
+  .task-status {
+    width: 88px;
+    flex: none;
+  }
 }
 </style>

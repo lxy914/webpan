@@ -1,11 +1,26 @@
 <template>
   <div class="app-shell">
-    <aside class="app-sidebar">
+    <header class="app-mobile-bar">
+      <button
+        type="button"
+        class="mobile-menu-btn"
+        aria-label="打开导航菜单"
+        @click="drawerOpen = true"
+      >
+        <el-icon :size="20"><Menu /></el-icon>
+      </button>
       <div class="app-logo">
         <span class="logo-mark">W</span>
         <span>WebPan</span>
       </div>
-      <el-menu class="app-menu" :default-active="activeMenu" router>
+    </header>
+    <div v-if="drawerOpen" class="app-sidebar-mask" @click="drawerOpen = false"></div>
+    <aside class="app-sidebar" :class="{ open: drawerOpen }">
+      <div class="app-logo">
+        <span class="logo-mark">W</span>
+        <span>WebPan</span>
+      </div>
+      <el-menu class="app-menu" :default-active="activeMenu" router @select="drawerOpen = false">
         <el-menu-item index="/files">
           <el-icon><Folder /></el-icon>
           <span>文件</span>
@@ -37,12 +52,13 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import api, { AUTH_FLAG_KEY } from '../api'
 
 const route = useRoute()
 const router = useRouter()
+const drawerOpen = ref(false)
 
 const activeMenu = computed(() => {
   const path = route.path
@@ -52,7 +68,24 @@ const activeMenu = computed(() => {
   return '/files'
 })
 
+watch(
+  () => route.path,
+  () => {
+    drawerOpen.value = false
+  }
+)
+
+// 抽屉打开时锁住背景页面滚动
+watch(drawerOpen, (open) => {
+  document.body.style.overflow = open ? 'hidden' : ''
+})
+
+onUnmounted(() => {
+  document.body.style.overflow = ''
+})
+
 async function logout() {
+  drawerOpen.value = false
   try {
     await api.post('/auth/logout')
   } catch (e) {

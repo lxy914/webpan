@@ -75,7 +75,8 @@ async function submit() {
 }
 
 .login-card {
-  width: 350px;
+  width: 100%;
+  max-width: 350px;
   background: #fff;
   border: 1px solid #e4ecfc;
   border-radius: 20px;
@@ -151,5 +152,12 @@ async function submit() {
   margin: 0;
   font-size: 12px;
   color: #a5b2c5;
+}
+
+@media (max-width: 420px) {
+  .login-card {
+    padding: 28px 22px 24px;
+    border-radius: 16px;
+  }
 }
 </style>

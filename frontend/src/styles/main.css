@@ -80,6 +80,10 @@ body,
   height: 100%;
 }
 
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
 body {
   font-family: var(--wp-font);
   font-size: 14px;
@@ -120,6 +124,11 @@ a {
 .app-shell {
   display: flex;
   min-height: 100vh;
+}
+
+/* 移动端顶栏与抽屉遮罩，桌面端默认不显示 */
+.app-mobile-bar {
+  display: none;
 }
 
 .app-sidebar {
@@ -764,6 +773,8 @@ a {
 .el-dialog {
   border-radius: var(--wp-radius-lg);
   box-shadow: 0 18px 50px rgba(15, 23, 42, 0.18);
+  /* 固定 px 宽度的弹窗在窄屏上不超出视口 */
+  max-width: calc(100vw - 24px);
 }
 
 .el-dialog__title {
@@ -778,6 +789,7 @@ a {
 
 .el-message-box {
   border-radius: var(--wp-radius-lg);
+  max-width: calc(100vw - 24px);
 }
 
 .el-tag {
@@ -811,54 +823,87 @@ a {
     flex-direction: column;
   }
 
-  .app-sidebar {
-    width: 100%;
-    flex: none;
-    height: auto;
+  /* 顶栏：打开抽屉的汉堡按钮 + 品牌 */
+  .app-mobile-bar {
+    display: flex;
+    align-items: center;
+    gap: 2px;
     position: sticky;
     top: 0;
-    z-index: 100;
-    flex-direction: row;
-    align-items: center;
-    border-right: none;
+    z-index: 120;
+    height: 52px;
+    padding: 0 12px 0 6px;
+    background: rgba(255, 255, 255, 0.94);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
     border-bottom: 1px solid var(--wp-border-2);
   }
 
-  .app-logo {
-    padding: 12px 16px;
-    font-size: 15px;
+  .mobile-menu-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: none;
+    border-radius: var(--wp-radius-sm);
+    background: transparent;
+    color: var(--wp-fg);
+    cursor: pointer;
   }
 
-  .app-logo .logo-mark {
+  .mobile-menu-btn:active {
+    background: var(--wp-bg-deep);
+  }
+
+  .app-mobile-bar .app-logo {
+    padding: 0 6px;
+    gap: 8px;
+    font-size: 16px;
+  }
+
+  .app-mobile-bar .app-logo .logo-mark {
     width: 26px;
     height: 26px;
     font-size: 13px;
   }
 
-  .app-menu {
-    display: flex;
-    overflow-x: auto;
-    padding-top: 0;
+  /* 侧栏改为左侧抽屉：完整展示图标 + 文字菜单，不再挤在顶栏里 */
+  .app-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 200;
+    width: 260px;
+    max-width: 82vw;
+    height: 100vh;
+    height: 100dvh;
+    transform: translateX(-105%);
+    transition: transform 0.22s ease;
+    box-shadow: var(--wp-shadow);
+    will-change: transform;
   }
 
-  .app-menu .el-menu-item {
-    margin: 4px;
-    height: 40px;
-    padding: 0 12px;
-    flex: none;
+  .app-sidebar.open {
+    transform: translateX(0);
   }
 
-  .app-menu .el-menu-item span {
-    display: none;
-  }
-
-  .app-sidebar-footer {
-    border-top: none;
-    padding: 8px 12px;
+  .app-sidebar-mask {
+    position: fixed;
+    inset: 0;
+    z-index: 190;
+    background: rgba(15, 23, 42, 0.42);
   }
 
   .page {
     padding: 16px 12px 32px;
+  }
+
+  /* 顶栏占 52px，相册工具栏吸顶时让出位置 */
+  .album-toolbar {
+    top: 52px;
   }
 
   /* 窄屏下右侧时间轴会遮住内容，移动端以原生滚动为主 */
@@ -872,5 +917,15 @@ a {
 
   .viewer-nav {
     display: none;
+  }
+
+  /* 分享页窄屏适配 */
+  .share-page {
+    padding: 5vh 12px 32px;
+  }
+
+  .share-card {
+    padding: 20px 16px;
+    border-radius: 14px;
   }
 }
